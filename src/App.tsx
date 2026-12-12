@@ -418,7 +418,7 @@ function Home({
             </button>
           </UpdateRow>
           <UpdateRow date="26-10-2026">
-            Brandweer 06 <CallLink id="06-8331" onOpen={onUnit} /> Dinxperlo en <CallLink id="06-8431" onOpen={onUnit} /> Gendringen
+            Brandweer <CallLink id="06-8331" onOpen={onUnit} /> Dinxperlo en <CallLink id="06-8431" onOpen={onUnit} /> Gendringen
           </UpdateRow>
         </ul>
       </section>
