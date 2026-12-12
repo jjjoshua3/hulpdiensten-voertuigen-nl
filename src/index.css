@@ -2,18 +2,33 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  color-scheme: dark;
-}
-
-html.light {
-  color-scheme: light;
+html,
+body,
+#root {
+  min-height: 100%;
 }
 
 body {
-  @apply font-sans antialiased;
+  margin: 0;
+  background: #f6f6f4;
+  color: #111317;
+  font-family: Inter, "Plus Jakarta Sans", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
-.tabular-nums {
+button,
+a,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+.num {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
 }

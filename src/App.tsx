@@ -1,741 +1,876 @@
-import { useEffect, useState, useMemo, useCallback } from 'react';
-import { Search, Moon, Sun, Star, Plus, X, Share2, AlertCircle, CheckCircle, Loader2 } from 'lucide-react';
-import { UNITS, DISCIPLINES, REGIONS, type Unit, type Discipline, type UnitCategory } from './data/units';
-import { fetchRDWData, formatDate, type RDWVehicle } from './services/rdwService';
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { DISCIPLINE_IMAGES, imageForUnit } from './data/images';
+import {
+  DISCIPLINES,
+  REGIONS,
+  SEED_UNITS,
+  disciplineName,
+  regionName,
+  type Category,
+  type DisciplineId,
+  type Unit,
+  type UnitStatus,
+} from './data/units';
+import {
+  fetchRDWData,
+  formatRdwDate,
+  yearFromRdw,
+  type RDWVehicle,
+} from './services/rdwService';
 
-type Theme = 'dark' | 'light';
+const STORE_KEY = 'hdvn-archief';
 
-function App() {
-  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('theme') as Theme) || 'dark');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [selectedCategory, setSelectedCategory] = useState<UnitCategory | 'alles'>('alles');
-  const [selectedDiscipline, setSelectedDiscipline] = useState<Discipline | 'alles'>('alles');
-  const [selectedRegion, setSelectedRegion] = useState<string | 'alles'>('alles');
-  const [selectedStatus] = useState<string | 'alles'>('alles');
-  const [sortBy, setSortBy] = useState<'newest' | 'call' | 'region'>('newest');
-  const [selectedUnit, setSelectedUnit] = useState<Unit | null>(null);
-  const [favorites, setFavorites] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem('favorites') || '[]'); } catch { return []; }
-  });
-  const [submitOpen, setSubmitOpen] = useState(false);
-  const [rdwData, setRdwData] = useState<RDWVehicle | null>(null);
-  const [rdwLoading, setRdwLoading] = useState(false);
-  const [rdwError, setRdwError] = useState<string | null>(null);
-  const [detection, setDetection] = useState<string>('');
+interface Store {
+  extra: Unit[];
+  status: Record<string, UnitStatus>;
+}
+
+function loadStore(): Store {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return { extra: [], status: {} };
+    const parsed = JSON.parse(raw) as Partial<Store>;
+    return {
+      extra: Array.isArray(parsed.extra) ? parsed.extra : [],
+      status: parsed.status && typeof parsed.status === 'object' ? parsed.status : {},
+    };
+  } catch {
+    return { extra: [], status: {} };
+  }
+}
+
+function fold(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function looksLikePlate(value: string): boolean {
+  const n = fold(value).toUpperCase();
+  if (n.startsWith('PH') || n.startsWith('NRV') || n.startsWith('RB')) return false;
+  if (/^\d+$/.test(n)) return false;
+  return n.length === 6 && /[A-Z]/.test(n) && /\d/.test(n);
+}
+
+function categoryLabel(category: Category): string {
+  if (category === 'voertuig') return 'Voertuig';
+  if (category === 'vaartuig') return 'Vaartuig';
+  return 'Luchtvaartuig';
+}
+
+export default function App() {
+  const [href, setHref] = useState(() => window.location.search);
+  const [store, setStore] = useState<Store>(() => loadStore());
+  const params = useMemo(() => new URLSearchParams(href), [href]);
+  const qParam = params.get('q') ?? '';
+  const [draft, setDraft] = useState(qParam);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('light', theme === 'light');
-    localStorage.setItem('theme', theme);
-  }, [theme]);
-
-  useEffect(() => {
-    localStorage.setItem('favorites', JSON.stringify(favorites));
-  }, [favorites]);
-
-  // URL deeplinking
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const unitId = params.get('unit');
-    const regio = params.get('regio');
-    const discipline = params.get('discipline');
-    const kenteken = params.get('kenteken');
-
-    if (unitId) {
-      const unit = UNITS.find(u => u.id === unitId || u.callNumber === unitId || u.registration === unitId);
-      if (unit) setSelectedUnit(unit);
-    }
-    if (regio) setSelectedRegion(regio);
-    if (discipline && Object.keys(DISCIPLINES).includes(discipline)) {
-      setSelectedDiscipline(discipline as Discipline);
-    }
-    if (kenteken) {
-      setSearchQuery(kenteken);
-      setSearchOpen(true);
-    }
+    const sync = () => setHref(window.location.search);
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
   }, []);
 
-  const updateURL = useCallback((updates: Record<string, string | null>) => {
-    const params = new URLSearchParams(window.location.search);
-    Object.entries(updates).forEach(([k, v]) => {
-      if (v) params.set(k, v);
-      else params.delete(k);
-    });
-    const newUrl = `${window.location.pathname}${params.toString() ? '?' + params.toString() : ''}`;
-    window.history.replaceState({}, '', newUrl);
+  useEffect(() => {
+    setDraft(qParam);
+  }, [qParam]);
+
+  useEffect(() => {
+    localStorage.setItem(STORE_KEY, JSON.stringify(store));
+  }, [store]);
+
+  const go = useCallback((next: Record<string, string | null>, mode: 'push' | 'replace' = 'push') => {
+    const p = new URLSearchParams(window.location.search);
+    for (const [key, value] of Object.entries(next)) {
+      if (value == null || value === '' || value === 'alles') p.delete(key);
+      else p.set(key, value);
+    }
+    const qs = p.toString();
+    const url = qs ? `/?${qs}` : '/';
+    if (mode === 'push') window.history.pushState({}, '', url);
+    else window.history.replaceState({}, '', url);
+    setHref(window.location.search);
   }, []);
 
-  // Detection logic
+  const units = useMemo(() => {
+    const map = new Map<string, Unit>();
+    for (const unit of SEED_UNITS) map.set(unit.id, unit);
+    for (const unit of store.extra) map.set(unit.id, unit);
+    return [...map.values()].map((unit) => ({
+      ...unit,
+      status: store.status[unit.id] ?? unit.status,
+    }));
+  }, [store]);
+
+  const cat = params.get('cat');
+  const discipline = params.get('discipline');
+  const regio = params.get('regio');
+  const view = params.get('view');
+  const showArchived = params.get('archief') === '1';
+  const unitParam = params.get('unit');
+
+  const selected = unitParam
+    ? units.find(
+        (unit) =>
+          unit.id === unitParam ||
+          fold(unit.callNumber) === fold(unitParam) ||
+          fold(unit.registration ?? '') === fold(unitParam),
+      )
+    : undefined;
+
+  const mode: 'home' | 'archive' | 'detail' | 'beheer' | 'regios' = selected
+    ? 'detail'
+    : view === 'beheer'
+      ? 'beheer'
+      : view === 'regios'
+        ? 'regios'
+        : draft.trim() || cat || discipline || regio || showArchived
+          ? 'archive'
+          : 'home';
+
+  const [rdw, setRdw] = useState<RDWVehicle | null>(null);
+  const [rdwState, setRdwState] = useState<'idle' | 'loading' | 'empty' | 'error'>('idle');
+
+  const plateQuery = mode === 'detail' && selected?.plate ? selected.plate : looksLikePlate(draft) ? draft : '';
+
   useEffect(() => {
-    const q = searchQuery.trim().toUpperCase();
-    if (!q) { setDetection(''); return; }
-
-    const cleaned = q.replace(/[^A-Z0-9]/g, '');
-    if (/^[A-Z]{1,3}\d{1,3}[A-Z]{1,3}$/.test(cleaned) || cleaned.length >= 4 && cleaned.length <= 8) {
-      setDetection('Kenteken');
-    } else if (/^\d{2}[- ]?\d{2,4}$/.test(q) || q.includes('OVD') || q.includes('TS')) {
-      setDetection('Roepnummer');
-    } else if (q.startsWith('PH-') || q.includes('LIFELINER') || q.includes('H135')) {
-      setDetection('Luchtvaart');
-    } else if (q.startsWith('NRV') || q.startsWith('RB-') || q.includes('RIB')) {
-      setDetection('Vaartuig');
-    } else {
-      setDetection('Vrije zoek');
+    if (!plateQuery || mode === 'beheer' || mode === 'regios' || mode === 'home') {
+      setRdw(null);
+      setRdwState('idle');
+      return;
     }
-  }, [searchQuery]);
+    let cancel = false;
+    setRdwState('loading');
+    const timer = window.setTimeout(() => {
+      fetchRDWData(plateQuery)
+        .then((data) => {
+          if (cancel) return;
+          setRdw(data);
+          setRdwState(data ? 'idle' : 'empty');
+        })
+        .catch(() => {
+          if (cancel) return;
+          setRdw(null);
+          setRdwState('error');
+        });
+    }, mode === 'detail' ? 0 : 300);
+    return () => {
+      cancel = true;
+      window.clearTimeout(timer);
+    };
+  }, [plateQuery, mode]);
 
-  const filteredUnits = useMemo(() => {
-    let result = [...UNITS];
-
-    if (selectedCategory !== 'alles') {
-      result = result.filter(u => u.category === selectedCategory);
-    }
-    if (selectedDiscipline !== 'alles') {
-      result = result.filter(u => u.discipline === selectedDiscipline);
-    }
-    if (selectedRegion !== 'alles') {
-      result = result.filter(u => u.region === selectedRegion);
-    }
-    if (selectedStatus !== 'alles') {
-      result = result.filter(u => u.status === selectedStatus);
-    }
-
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().replace(/[^a-z0-9]/g, '');
-      result = result.filter(u => {
-        const fields = [
-          u.callNumber,
-          u.plate,
-          u.registration,
-          u.callsign,
-          u.station,
-          u.brand,
-          u.type,
-          u.build,
-          u.regionName,
-          u.description,
-        ].filter(Boolean).map(f => f!.toLowerCase().replace(/[^a-z0-9]/g, ''));
-        return fields.some(f => f.includes(q));
-      });
-    }
-
-    result.sort((a, b) => {
-      if (sortBy === 'newest') return b.addedDate.localeCompare(a.addedDate);
-      if (sortBy === 'call') return a.callNumber.localeCompare(b.callNumber);
-      if (sortBy === 'region') return (a.region || '99').localeCompare(b.region || '99');
-      return 0;
-    });
-
-    return result;
-  }, [searchQuery, selectedCategory, selectedDiscipline, selectedRegion, selectedStatus, sortBy]);
-
-  const handleSearchSubmit = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const q = searchQuery.trim();
-    if (!q) return;
-
-    const cleaned = q.toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (detection === 'Kenteken' && cleaned.length >= 4) {
-      setRdwLoading(true);
-      setRdwError(null);
-      setRdwData(null);
-      try {
-        const data = await fetchRDWData(cleaned);
-        setRdwData(data);
-        if (!data) setRdwError('Kenteken niet gevonden in RDW-database');
-      } catch {
-        setRdwError('Fout bij ophalen RDW-gegevens');
-      } finally {
-        setRdwLoading(false);
+  const filtered = useMemo(() => {
+    const needle = fold(draft);
+    return units.filter((unit) => {
+      if (needle) {
+        /* zoeken ziet actief én gearchiveerd */
+      } else if (showArchived) {
+        if (unit.status !== 'gearchiveerd') return false;
+      } else if (unit.status !== 'actief') {
+        return false;
       }
-    }
-  };
+      if (cat === 'voertuig' || cat === 'vaartuig' || cat === 'luchtvaartuig') {
+        if (unit.category !== cat) return false;
+      }
+      if (discipline && DISCIPLINES.some((item) => item.id === discipline)) {
+        if (unit.discipline !== discipline) return false;
+      }
+      if (regio && unit.region !== regio) return false;
+      if (!needle) return true;
+      const hay = fold(
+        [
+          unit.callNumber,
+          unit.plate,
+          unit.registration,
+          unit.station,
+          unit.region,
+          unit.regionName,
+          unit.brand,
+          unit.type,
+          unit.build,
+          unit.note,
+          unit.year,
+          disciplineName(unit.discipline),
+        ]
+          .filter(Boolean)
+          .join(' '),
+      );
+      return hay.includes(needle);
+    });
+  }, [units, draft, cat, discipline, regio, showArchived]);
 
-  const openUnit = (unit: Unit) => {
-    setSelectedUnit(unit);
-    updateURL({ unit: unit.id });
-  };
+  const home = () =>
+    go({
+      q: null,
+      cat: null,
+      discipline: null,
+      regio: null,
+      unit: null,
+      view: null,
+      archief: null,
+    });
 
-  const closeUnit = () => {
-    setSelectedUnit(null);
-    updateURL({ unit: null });
-  };
-
-  const toggleFavorite = (id: string) => {
-    setFavorites(prev => prev.includes(id) ? prev.filter(f => f !== id) : [...prev, id]);
-  };
-
-  const recentUpdates = [
-    { date: '04-12-2026', text: 'Ambulance 04-174 en 04-201 (Regio 04 – IJsselland)', units: ['04-174', '04-201'] },
-    { date: '27-11-2026', text: 'Ambulance 10-340, 10-595 en 10-815 (Regio 10 – Noord-Holland Noord)', units: ['10-340', '10-595', '10-815'] },
-    { date: '23-11-2026', text: 'Grote update Regio 02 Fryslân: meerdere ambulances', units: ['02-107', '02-114', '02-133', '02-201', '02-225'] },
-    { date: '26-10-2026', text: 'Brandweer (06) Dinxperlo en Gendringen (Regio 06)', units: ['06-8331', '06-8431'] },
-  ];
-
-  const stats = {
-    disciplines: Object.keys(DISCIPLINES).length,
-    regions: REGIONS.length,
-    units: UNITS.length,
-    lastUpdate: '04-12-2026',
-  };
+  const activeCount = (id: DisciplineId) =>
+    units.filter((unit) => unit.discipline === id && unit.status === 'actief').length;
 
   return (
-    <div className={`min-h-screen ${theme === 'dark' ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
-      {/* Header */}
-      <header className="sticky top-0 z-50 border-b border-white/10 bg-slate-950/80 backdrop-blur-md dark:bg-slate-950/80">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brandweer text-white font-bold">HV</div>
-            <div>
-              <h1 className="font-bold text-lg leading-tight">Hulpdiensten Voertuigen NL</h1>
-              <p className="text-xs text-slate-400">Control Room Editorial</p>
-            </div>
-          </div>
-
-          <nav className="hidden items-center gap-6 md:flex text-sm">
-            <a href="#overzicht" className="hover:text-signal-yellow transition">Overzicht</a>
-            <a href="#disciplines" className="hover:text-signal-yellow transition">Disciplines</a>
-            <a href="#regios" className="hover:text-signal-yellow transition">25 Veiligheidsregio's</a>
-            <a href="#archief" className="hover:text-signal-yellow transition">Archief</a>
+    <div className="min-h-screen">
+      <header className="sticky top-0 z-30 border-b border-[#E3E5E8] bg-white">
+        <div className="flex h-1" aria-hidden="true">
+          <div className="flex-1 bg-[#D92D20]" />
+          <div className="flex-1 bg-[#FACC15]" />
+          <div className="flex-1 bg-[#1D4ED8]" />
+        </div>
+        <div className="mx-auto flex min-h-16 max-w-6xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2">
+          <button type="button" onClick={home} className="shrink text-left text-sm font-semibold tracking-tight sm:text-[15px]">
+            Hulpdiensten Voertuigen NL
+          </button>
+          <form className="hidden min-w-0 flex-1 md:block" onSubmit={(event) => event.preventDefault()}>
+            <SearchField
+              value={draft}
+              onChange={(value) => {
+                setDraft(value);
+                go({ q: value || null, unit: null, view: null }, 'replace');
+              }}
+            />
+          </form>
+          <nav className="ml-auto flex shrink-0 items-center gap-4 text-sm">
+            <button type="button" onClick={home} className="text-[#111317]">
+              Disciplines
+            </button>
+            <button type="button" onClick={() => go({ view: 'regios', unit: null })} className="text-[#111317]">
+              25 Regio's
+            </button>
+            <button type="button" onClick={() => go({ view: 'beheer', unit: null })} className="text-[#111317]">
+              Beheer
+            </button>
           </nav>
-
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setSearchOpen(true)}
-              className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-sm hover:bg-white/10"
-            >
-              <Search className="h-4 w-4" />
-              <span className="hidden sm:inline">Zoek kenteken / nummer...</span>
-              <kbd className="hidden sm:inline rounded bg-white/10 px-1.5 text-xs">⌘K</kbd>
-            </button>
-            <button
-              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-              className="rounded-lg p-2 hover:bg-white/10"
-            >
-              {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
-            </button>
-            <button
-              onClick={() => setSubmitOpen(true)}
-              className="flex items-center gap-1 rounded-lg bg-signal-yellow px-3 py-1.5 text-sm font-medium text-slate-950 hover:bg-yellow-400"
-            >
-              <Plus className="h-4 w-4" />
-              <span className="hidden sm:inline">Spot insturen</span>
-            </button>
-            <div className="flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-sm">
-              <Star className="h-4 w-4 text-signal-yellow" />
-              <span>{favorites.length}</span>
-            </div>
-          </div>
+        </div>
+        <div className="mx-auto max-w-6xl px-4 pb-3 md:hidden">
+          <SearchField
+            value={draft}
+            onChange={(value) => {
+              setDraft(value);
+              go({ q: value || null, unit: null, view: null }, 'replace');
+            }}
+          />
         </div>
       </header>
 
-      {/* Hero */}
-      <section id="overzicht" className="relative overflow-hidden border-b border-white/10 bg-gradient-to-b from-slate-900 to-slate-950 px-4 py-16 md:py-24">
-        <div className="mx-auto max-w-4xl text-center">
-          <h2 className="font-bold text-4xl md:text-5xl tracking-tight">
-            Het Nederlandse <span className="text-signal-yellow">Hulpdiensten</span> Archief
-          </h2>
-          <p className="mt-4 text-lg text-slate-400">
-            Zoek in voertuigen, vaartuigen en luchtvaartuigen van Nederlandse hulpdiensten — op roepnummer, kenteken of registratie.
-          </p>
-
-          {/* Omnisearch */}
-          <form onSubmit={handleSearchSubmit} className="mt-8 relative">
-            <div className="relative mx-auto max-w-2xl">
-              <Search className="absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Kenteken, roepnummer, PH-registratie, NRV..."
-                className="w-full rounded-2xl border border-white/10 bg-slate-900/80 py-4 pl-12 pr-32 text-lg shadow-2xl backdrop-blur focus:border-signal-yellow focus:outline-none"
-              />
-              {detection && (
-                <span className="absolute right-4 top-1/2 -translate-y-1/2 rounded-full bg-signal-yellow/20 px-3 py-1 text-xs font-medium text-signal-yellow">
-                  {detection}
-                </span>
-              )}
-            </div>
-            <div className="mt-4 flex flex-wrap justify-center gap-2">
-              {['Alles', 'Voertuigen', 'Vaartuigen', 'Luchtvaartuigen', 'Live RDW-check'].map(tab => (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => {
-                    if (tab === 'Voertuigen') setSelectedCategory('voertuig');
-                    else if (tab === 'Vaartuigen') setSelectedCategory('vaartuig');
-                    else if (tab === 'Luchtvaartuigen') setSelectedCategory('luchtvaartuig');
-                    else if (tab === 'Live RDW-check') { setSearchQuery('AB-123-C'); handleSearchSubmit(); }
-                    else setSelectedCategory('alles');
-                  }}
-                  className="rounded-full border border-white/10 bg-white/5 px-4 py-1.5 text-sm hover:bg-white/10"
-                >
-                  {tab}
-                </button>
-              ))}
-            </div>
-          </form>
-
-          {/* Quick examples */}
-          <div className="mt-6 flex flex-wrap justify-center gap-2 text-sm">
-            {['04-174', 'PH-DOC', 'NRV-431', 'AB-123-C'].map(ex => (
+      <div className="border-b border-[#E3E5E8]">
+        <div className="mx-auto flex max-w-6xl flex-wrap gap-2 px-4 py-3">
+          {(
+            [
+              ['alles', 'Alles'],
+              ['voertuig', 'Voertuigen'],
+              ['vaartuig', 'Vaartuigen'],
+              ['luchtvaartuig', 'Luchtvaartuigen'],
+            ] as const
+          ).map(([id, label]) => {
+            const active = (cat ?? 'alles') === id;
+            return (
               <button
-                key={ex}
-                onClick={() => { setSearchQuery(ex); setSearchOpen(true); }}
-                className="rounded-lg bg-white/5 px-3 py-1 hover:bg-white/10"
+                key={id}
+                type="button"
+                onClick={() => go({ cat: id, unit: null, view: null }, 'push')}
+                className={`border px-3 py-1.5 text-sm ${
+                  active ? 'border-[#111317] text-[#111317]' : 'border-[#E3E5E8] text-[#555B66]'
+                } bg-white`}
               >
-                {ex}
+                {label}
               </button>
-            ))}
-          </div>
-
-          {/* Stats */}
-          <div className="mt-10 grid grid-cols-2 gap-4 md:grid-cols-4">
-            <Stat label="Disciplines" value={stats.disciplines} />
-            <Stat label="Veiligheidsregio's" value={stats.regions} />
-            <Stat label="Gearchiveerde eenheden" value={stats.units} />
-            <Stat label="Laatste update" value={stats.lastUpdate} />
-          </div>
+            );
+          })}
         </div>
-      </section>
+      </div>
 
-      {/* Recent Feed */}
-      <section className="border-b border-white/10 bg-slate-900/50 px-4 py-6">
-        <div className="mx-auto max-w-7xl">
-          <h3 className="mb-4 text-sm font-semibold uppercase tracking-wider text-slate-400">Recent toegevoegd</h3>
-          <div className="flex gap-4 overflow-x-auto pb-2">
-            {recentUpdates.map((update, i) => (
-              <button
-                key={i}
-                onClick={() => {
-                  setSearchQuery(update.units[0]);
-                  setSelectedCategory('alles');
-                  setSelectedDiscipline('alles');
-                  setSelectedRegion('alles');
-                }}
-                className="min-w-[280px] rounded-xl border border-white/10 bg-slate-900 p-4 text-left hover:border-signal-yellow/50 transition"
-              >
-                <div className="text-xs font-mono text-signal-yellow">{update.date}</div>
-                <div className="mt-1 text-sm">{update.text}</div>
-              </button>
-            ))}
-          </div>
-        </div>
-      </section>
+      <main className="mx-auto max-w-6xl px-4 py-8">
+        {mode === 'home' && (
+          <Home
+            activeCount={activeCount}
+            onDiscipline={(id) => go({ discipline: id, unit: null, view: null, q: null, cat: null })}
+            onUnit={(id) => go({ unit: id })}
+            onRegion={(code) => go({ regio: code, unit: null, view: null, discipline: null })}
+          />
+        )}
 
-      {/* Disciplines */}
-      <section id="disciplines" className="px-4 py-12">
-        <div className="mx-auto max-w-7xl">
-          <h3 className="mb-6 text-2xl font-bold">Alle 10 Disciplines</h3>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-            {Object.entries(DISCIPLINES).map(([key, d]) => {
-              const count = UNITS.filter(u => u.discipline === key).length;
-              return (
-                <button
-                  key={key}
-                  onClick={() => {
-                    setSelectedDiscipline(key as Discipline);
-                    setSelectedCategory('alles');
-                    document.getElementById('archief')?.scrollIntoView({ behavior: 'smooth' });
-                  }}
-                  className="group rounded-2xl border border-white/10 bg-slate-900 p-5 text-left hover:border-white/20 transition"
-                  style={{ borderTopColor: d.color, borderTopWidth: 3 }}
-                >
-                  <div className="text-lg font-semibold">{d.name}</div>
-                  <div className="mt-1 text-sm text-slate-400">{d.description}</div>
-                  <div className="mt-3 font-mono text-2xl" style={{ color: d.color }}>{count}</div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </section>
+        {mode === 'archive' && (
+          <Archive
+            units={filtered}
+            query={draft.trim()}
+            discipline={discipline}
+            regio={regio}
+            showArchived={showArchived}
+            plate={looksLikePlate(draft)}
+            rdw={rdw}
+            rdwState={rdwState}
+            onToggleArchived={() => go({ archief: showArchived ? null : '1' }, 'replace')}
+            onClear={home}
+            onOpen={(id) => go({ unit: id })}
+          />
+        )}
 
-      {/* Regions */}
-      <section id="regios" className="border-t border-white/10 bg-slate-900/30 px-4 py-12">
-        <div className="mx-auto max-w-7xl">
-          <h3 className="mb-6 text-2xl font-bold">25 Veiligheidsregio's</h3>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6">
-            {REGIONS.map(r => (
-              <button
-                key={r.code}
-                onClick={() => {
-                  setSelectedRegion(r.code);
-                  document.getElementById('archief')?.scrollIntoView({ behavior: 'smooth' });
-                }}
-                className={`rounded-lg border px-3 py-2 text-left text-sm transition ${
-                  selectedRegion === r.code
-                    ? 'border-signal-yellow bg-signal-yellow/10'
-                    : 'border-white/10 hover:border-white/20'
-                }`}
-              >
-                <span className="font-mono text-signal-yellow">{r.code}</span> {r.name}
-              </button>
-            ))}
-          </div>
-        </div>
-      </section>
+        {mode === 'detail' && selected && (
+          <Detail
+            unit={selected}
+            rdw={rdw}
+            rdwState={rdwState}
+            onBack={() => {
+              if (window.history.length > 1) window.history.back();
+              else go({ unit: null });
+            }}
+          />
+        )}
 
-      {/* Archive */}
-      <section id="archief" className="px-4 py-12">
-        <div className="mx-auto max-w-7xl">
-          <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <h3 className="text-2xl font-bold">Archief & Spottersgalerij</h3>
-            <div className="text-sm text-slate-400">{filteredUnits.length} eenheden</div>
-          </div>
+        {mode === 'detail' && !selected && (
+          <p className="text-sm text-[#555B66]">Deze eenheid staat niet in het archief.</p>
+        )}
 
-          {/* Filters */}
-          <div className="mb-6 flex flex-wrap gap-2">
-            <select
-              value={selectedCategory}
-              onChange={e => setSelectedCategory(e.target.value as any)}
-              className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm"
-            >
-              <option value="alles">Alle categorieën</option>
-              <option value="voertuig">Voertuigen</option>
-              <option value="vaartuig">Vaartuigen</option>
-              <option value="luchtvaartuig">Luchtvaartuigen</option>
-            </select>
-            <select
-              value={selectedDiscipline}
-              onChange={e => setSelectedDiscipline(e.target.value as any)}
-              className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm"
-            >
-              <option value="alles">Alle disciplines</option>
-              {Object.entries(DISCIPLINES).map(([k, d]) => (
-                <option key={k} value={k}>{d.name}</option>
-              ))}
-            </select>
-            <select
-              value={selectedRegion}
-              onChange={e => setSelectedRegion(e.target.value)}
-              className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm"
-            >
-              <option value="alles">Alle regio's</option>
-              {REGIONS.map(r => (
-                <option key={r.code} value={r.code}>{r.code} {r.name}</option>
-              ))}
-            </select>
-            <select
-              value={sortBy}
-              onChange={e => setSortBy(e.target.value as any)}
-              className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm"
-            >
-              <option value="newest">Nieuwst toegevoegd</option>
-              <option value="call">Roepnummer A-Z</option>
-              <option value="region">Regio 01-25</option>
-            </select>
-          </div>
-
-          {/* Grid */}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {filteredUnits.map(unit => (
-              <UnitCard
-                key={unit.id}
-                unit={unit}
-                isFavorite={favorites.includes(unit.id)}
-                onToggleFavorite={() => toggleFavorite(unit.id)}
-                onClick={() => openUnit(unit)}
-              />
-            ))}
-          </div>
-
-          {filteredUnits.length === 0 && (
-            <div className="py-20 text-center text-slate-400">Geen eenheden gevonden voor deze filters.</div>
-          )}
-        </div>
-      </section>
-
-      {/* Search Modal */}
-      {searchOpen && (
-        <div className="fixed inset-0 z-[100] flex items-start justify-center bg-black/60 p-4 pt-20 backdrop-blur-sm" onClick={() => setSearchOpen(false)}>
-          <div className="w-full max-w-2xl rounded-2xl border border-white/10 bg-slate-900 p-6 shadow-2xl" onClick={e => e.stopPropagation()}>
-            <div className="mb-4 flex items-center justify-between">
-              <h3 className="text-lg font-semibold">Universele Zoekmachine</h3>
-              <button onClick={() => setSearchOpen(false)}><X /></button>
-            </div>
-            <form onSubmit={handleSearchSubmit}>
-              <input
-                autoFocus
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                placeholder="Typ kenteken, roepnummer, PH-..., NRV..."
-                className="w-full rounded-xl border border-white/10 bg-slate-800 px-4 py-3 text-lg focus:border-signal-yellow focus:outline-none"
-              />
-              {detection && <div className="mt-2 text-sm text-signal-yellow">Gedetecteerd: {detection}</div>}
-            </form>
-
-            {/* RDW Result */}
-            {rdwLoading && (
-              <div className="mt-6 flex items-center gap-2 text-slate-400">
-                <Loader2 className="h-5 w-5 animate-spin" /> Laden van RDW-gegevens...
-              </div>
-            )}
-            {rdwError && (
-              <div className="mt-6 flex items-center gap-2 rounded-lg bg-red-500/10 p-4 text-red-400">
-                <AlertCircle className="h-5 w-5" /> {rdwError}
-              </div>
-            )}
-            {rdwData && (
-              <div className="mt-6 rounded-xl border border-white/10 bg-slate-800 p-5">
-                <h4 className="mb-4 flex items-center gap-2 font-semibold text-signal-yellow">
-                  <CheckCircle className="h-5 w-5" /> Live RDW Technische Kaart
-                </h4>
-                <div className="grid gap-3 text-sm md:grid-cols-2">
-                  <Info label="Merk & Type" value={`${rdwData.merk || '—'} ${rdwData.handelsbenaming || ''}`} />
-                  <Info label="Voertuigsoort" value={rdwData.voertuigsoort || '—'} />
-                  <Info label="Inrichting" value={rdwData.inrichting || '—'} />
-                  <Info label="Eerste toelating" value={formatDate(rdwData.datum_eerste_toelating)} />
-                  <Info label="APK-verval" value={formatDate(rdwData.vervaldatum_apk)} />
-                  <Info label="Kleur" value={rdwData.eerste_kleur || '—'} />
-                  <Info label="Brandstof" value={rdwData.brandstof_omschrijving || '—'} />
-                  <Info label="Vermogen" value={rdwData.vermogen_massarijklaar ? `${rdwData.vermogen_massarijklaar} kW` : '—'} />
-                </div>
-              </div>
-            )}
-
-            {/* Search results preview */}
-            {searchQuery && filteredUnits.length > 0 && (
-              <div className="mt-6 max-h-64 overflow-y-auto">
-                <div className="text-xs uppercase text-slate-500 mb-2">Archief resultaten</div>
-                {filteredUnits.slice(0, 5).map(u => (
+        {mode === 'regios' && (
+          <section>
+            <h2 className="text-lg font-semibold">25 veiligheidsregio's</h2>
+            <ul className="mt-4 border border-[#E3E5E8] bg-white">
+              {REGIONS.map((region) => (
+                <li key={region.code} className="border-b border-[#E3E5E8] last:border-b-0">
                   <button
-                    key={u.id}
-                    onClick={() => { openUnit(u); setSearchOpen(false); }}
-                    className="flex w-full items-center justify-between rounded-lg p-2 text-left hover:bg-white/5"
+                    type="button"
+                    onClick={() => go({ regio: region.code, view: null, unit: null, discipline: null })}
+                    className="flex w-full items-baseline gap-4 px-4 py-2.5 text-left text-sm hover:bg-[#F6F6F4]"
                   >
-                    <span className="font-mono">{u.callNumber}</span>
-                    <span className="text-sm text-slate-400">{DISCIPLINES[u.discipline].name}</span>
+                    <span className="num w-8 text-[#555B66]">{region.code}</span>
+                    <span>{region.name}</span>
                   </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
-      {/* Unit Modal */}
-      {selectedUnit && (
-        <UnitModal
-          unit={selectedUnit}
-          isFavorite={favorites.includes(selectedUnit.id)}
-          onToggleFavorite={() => toggleFavorite(selectedUnit.id)}
-          onClose={closeUnit}
-          onShare={() => {
-            const url = `${window.location.origin}?unit=${selectedUnit.id}`;
-            navigator.clipboard.writeText(url);
-            alert('Link gekopieerd!');
-          }}
-        />
-      )}
+        {mode === 'beheer' && (
+          <Beheer
+            units={units}
+            onAdd={(unit) => {
+              setStore((current) => ({
+                ...current,
+                extra: [unit, ...current.extra.filter((item) => item.id !== unit.id)],
+              }));
+            }}
+            onStatus={(id, status) => {
+              setStore((current) => ({
+                ...current,
+                status: { ...current.status, [id]: status },
+              }));
+            }}
+            exists={(id) => units.some((unit) => unit.id === id || fold(unit.callNumber) === fold(id))}
+          />
+        )}
+      </main>
 
-      {/* Submit Modal */}
-      {submitOpen && (
-        <SubmitModal onClose={() => setSubmitOpen(false)} />
-      )}
-
-      <footer className="border-t border-white/10 py-8 text-center text-sm text-slate-500">
-        Hulpdiensten Voertuigen NL — Moderne upgrade 2027 • Data gebaseerd op openbare bronnen en community-bijdragen
+      <footer className="border-t border-[#E3E5E8] py-6 text-center text-xs text-[#555B66]">
+        Foto's afkomstig van hulpdienstenvoertuigennl.nl
       </footer>
     </div>
   );
 }
 
-function Stat({ label, value }: { label: string; value: string | number }) {
+function SearchField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   return (
-    <div className="rounded-xl border border-white/10 bg-slate-900/50 p-4">
-      <div className="font-mono text-2xl font-semibold text-signal-yellow">{value}</div>
-      <div className="text-xs text-slate-400">{label}</div>
-    </div>
+    <input
+      type="search"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      placeholder="Zoek op kenteken, roepnummer, vaartuig of luchttuig..."
+      className="h-10 w-full border border-[#E3E5E8] bg-white px-3 text-sm outline-none placeholder:text-[#555B66] focus:border-[#111317]"
+      aria-label="Zoeken in het archief"
+    />
   );
 }
 
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <div className="text-xs text-slate-500">{label}</div>
-      <div className="font-medium">{value}</div>
-    </div>
-  );
-}
-
-function UnitCard({ unit, isFavorite, onToggleFavorite, onClick }: {
-  unit: Unit;
-  isFavorite: boolean;
-  onToggleFavorite: () => void;
-  onClick: () => void;
+function Home({
+  activeCount,
+  onDiscipline,
+  onUnit,
+  onRegion,
+}: {
+  activeCount: (id: DisciplineId) => number;
+  onDiscipline: (id: DisciplineId) => void;
+  onUnit: (id: string) => void;
+  onRegion: (code: string) => void;
 }) {
-  const d = DISCIPLINES[unit.discipline];
   return (
-    <div className="group overflow-hidden rounded-2xl border border-white/10 bg-slate-900 transition hover:border-white/20">
-      <div className="relative aspect-[16/10] bg-slate-800" onClick={onClick}>
-        <FallbackVisual unit={unit} />
-        <button
-          onClick={(e) => { e.stopPropagation(); onToggleFavorite(); }}
-          className="absolute right-3 top-3 rounded-full bg-black/50 p-1.5 backdrop-blur hover:bg-black/70"
-        >
-          <Star className={`h-4 w-4 ${isFavorite ? 'fill-signal-yellow text-signal-yellow' : 'text-white'}`} />
-        </button>
-      </div>
-      <div className="p-4" onClick={onClick}>
-        <div className="flex items-center justify-between">
-          <span className="font-mono text-lg font-semibold">{unit.callNumber}</span>
-          {unit.plate && <PlateBadge plate={unit.plate} />}
-          {unit.registration && <span className="rounded bg-slate-800 px-2 py-0.5 text-xs font-mono">{unit.registration}</span>}
+    <div className="space-y-10">
+      <section>
+        <h2 className="mb-3 text-sm text-[#555B66]">Laatst toegevoegd</h2>
+        <ul className="border border-[#E3E5E8] bg-white">
+          <UpdateRow date="04-12-2026">
+            Ambulance <CallLink id="04-174" onOpen={onUnit} /> en <CallLink id="04-201" onOpen={onUnit} /> (Regio 04 IJsselland)
+          </UpdateRow>
+          <UpdateRow date="27-11-2026">
+            Ambulance <CallLink id="10-340" onOpen={onUnit} />, <CallLink id="10-595" onOpen={onUnit} /> en{' '}
+            <CallLink id="10-815" onOpen={onUnit} /> (Regio 10 Noord-Holland Noord)
+          </UpdateRow>
+          <UpdateRow date="23-11-2026">
+            <button type="button" onClick={() => onRegion('02')} className="text-left hover:underline">
+              Ambulance Regio 02 Fryslân <span className="num">02-107</span> t/m <span className="num">02-225</span>, 21 eenheden
+            </button>
+          </UpdateRow>
+          <UpdateRow date="26-10-2026">
+            Brandweer 06 <CallLink id="06-8331" onOpen={onUnit} /> Dinxperlo en <CallLink id="06-8431" onOpen={onUnit} /> Gendringen
+          </UpdateRow>
+        </ul>
+      </section>
+
+      <section id="disciplines">
+        <h2 className="mb-4 text-sm text-[#555B66]">Disciplines</h2>
+        <div className="grid grid-cols-2 gap-6 md:grid-cols-3 xl:grid-cols-5">
+          {DISCIPLINES.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onDiscipline(item.id)}
+              className="border border-[#E3E5E8] bg-white text-left"
+            >
+              <Photo src={DISCIPLINE_IMAGES[item.id]} label={item.name} />
+              <div className="px-3 py-3">
+                <div className="text-[15px] font-semibold leading-snug">{item.name}</div>
+                <div className="mt-1 text-sm text-[#555B66]">{activeCount(item.id)} eenheden</div>
+              </div>
+            </button>
+          ))}
         </div>
-        <div className="mt-1 text-sm text-slate-400">{d.name}{unit.station ? ` • ${unit.station}` : ''}</div>
-        <div className="mt-2 text-xs text-slate-500">{unit.brand} {unit.type}</div>
-      </div>
+      </section>
     </div>
   );
 }
 
-function PlateBadge({ plate }: { plate: string }) {
+function UpdateRow({ date, children }: { date: string; children: ReactNode }) {
   return (
-    <div className="flex h-6 items-center overflow-hidden rounded border border-black/20 bg-plate text-[11px] font-mono font-bold text-black">
-      <div className="flex h-full w-4 items-center justify-center bg-blue-700 text-[8px] font-bold text-white">NL</div>
-      <div className="px-1.5">{plate}</div>
-    </div>
+    <li className="flex gap-4 border-b border-[#E3E5E8] px-4 py-2.5 text-sm last:border-b-0">
+      <span className="num w-28 shrink-0 text-[#555B66]">{date}</span>
+      <span className="min-w-0">{children}</span>
+    </li>
   );
 }
 
-function FallbackVisual({ unit }: { unit: Unit }) {
-  const color = DISCIPLINES[unit.discipline].color;
+function CallLink({ id, onOpen }: { id: string; onOpen: (id: string) => void }) {
   return (
-    <div className="flex h-full w-full items-center justify-center" style={{ background: `linear-gradient(135deg, ${color}15, transparent)` }}>
-      <div className="text-center">
-        <div className="font-mono text-3xl font-bold" style={{ color }}>{unit.callNumber}</div>
-        <div className="mt-1 text-xs uppercase tracking-widest text-slate-500">{unit.category}</div>
-      </div>
-    </div>
+    <button type="button" onClick={() => onOpen(id)} className="num font-medium hover:underline">
+      {id}
+    </button>
   );
 }
 
-function UnitModal({ unit, isFavorite, onToggleFavorite, onClose, onShare }: {
-  unit: Unit;
-  isFavorite: boolean;
-  onToggleFavorite: () => void;
-  onClose: () => void;
-  onShare: () => void;
+function Archive({
+  units,
+  query,
+  discipline,
+  regio,
+  showArchived,
+  plate,
+  rdw,
+  rdwState,
+  onToggleArchived,
+  onClear,
+  onOpen,
+}: {
+  units: Unit[];
+  query: string;
+  discipline: string | null;
+  regio: string | null;
+  showArchived: boolean;
+  plate: boolean;
+  rdw: RDWVehicle | null;
+  rdwState: 'idle' | 'loading' | 'empty' | 'error';
+  onToggleArchived: () => void;
+  onClear: () => void;
+  onOpen: (id: string) => void;
 }) {
-  const d = DISCIPLINES[unit.discipline];
-  const [rdw, setRdw] = useState<RDWVehicle | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  const loadRDW = async () => {
-    if (!unit.plate) return;
-    setLoading(true);
-    try {
-      const data = await fetchRDWData(unit.plate);
-      setRdw(data);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const title = discipline
+    ? disciplineName(discipline as DisciplineId)
+    : regio
+      ? `Regio ${regio} ${regionName(regio) ?? ''}`
+      : query
+        ? `Zoeken op “${query}”`
+        : showArchived
+          ? 'Gearchiveerd'
+          : 'Archief';
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm" onClick={onClose}>
-      <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-white/10 bg-slate-900 shadow-2xl" onClick={e => e.stopPropagation()}>
-        <div className="relative aspect-[16/10] bg-slate-800">
-          <FallbackVisual unit={unit} />
-          <button onClick={onClose} className="absolute right-4 top-4 rounded-full bg-black/50 p-2"><X /></button>
+    <section>
+      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-3">
+        <h2 className="text-lg font-semibold">{title}</h2>
+        <div className="flex gap-4 text-sm text-[#555B66]">
+          <button type="button" onClick={onToggleArchived} className="hover:text-[#111317] hover:underline">
+            {showArchived ? 'Toon actief' : 'Toon gearchiveerd'}
+          </button>
+          <button type="button" onClick={onClear} className="hover:text-[#111317] hover:underline">
+            Wis filter
+          </button>
         </div>
-        <div className="p-6">
-          <div className="flex items-start justify-between">
-            <div>
-              <div className="font-mono text-3xl font-bold">{unit.callNumber}</div>
-              <div className="mt-1 text-signal-yellow">{d.name}</div>
-            </div>
-            <div className="flex gap-2">
-              <button onClick={onToggleFavorite} className="rounded-lg border border-white/10 p-2 hover:bg-white/5">
-                <Star className={`h-5 w-5 ${isFavorite ? 'fill-signal-yellow text-signal-yellow' : ''}`} />
-              </button>
-              <button onClick={onShare} className="rounded-lg border border-white/10 p-2 hover:bg-white/5">
-                <Share2 className="h-5 w-5" />
-              </button>
-            </div>
-          </div>
+      </div>
 
-          <div className="mt-6 grid gap-4 text-sm md:grid-cols-2">
-            <Info label="Categorie" value={unit.category} />
-            <Info label="Status" value={unit.status} />
-            {unit.region && <Info label="Regio" value={`${unit.region} ${unit.regionName}`} />}
-            {unit.station && <Info label="Standplaats" value={unit.station} />}
-            {unit.brand && <Info label="Merk & Type" value={`${unit.brand} ${unit.type || ''}`} />}
-            {unit.build && <Info label="Opbouw" value={unit.build} />}
-            {unit.plate && <Info label="Kenteken" value={unit.plate} />}
-            {unit.registration && <Info label="Registratie" value={unit.registration} />}
-            {unit.callsign && <Info label="Callsign" value={unit.callsign} />}
-            <Info label="Toegevoegd" value={unit.addedDate} />
-          </div>
+      {plate && (
+        <div className="mb-6">
+          <RdwBlock data={rdw} state={rdwState} />
+          {units.length === 0 && rdwState !== 'loading' && (
+            <p className="mt-3 text-sm text-[#555B66]">Dit kenteken staat niet in het fotoarchief.</p>
+          )}
+        </div>
+      )}
 
+      {units.length === 0 && !plate ? (
+        <p className="text-sm text-[#555B66]">Geen eenheden voor deze selectie.</p>
+      ) : (
+        <div className="grid grid-cols-2 gap-6 md:grid-cols-3 xl:grid-cols-4">
+          {units.map((unit) => (
+            <button
+              key={unit.id}
+              type="button"
+              onClick={() => onOpen(unit.id)}
+              className="border border-[#E3E5E8] bg-white text-left"
+            >
+              <Photo src={imageForUnit(unit.id)} label={unit.callNumber} />
+              <div className="space-y-1.5 px-3 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="num text-sm font-semibold">{unit.callNumber}</span>
+                  {unit.plate ? <Kenteken plate={unit.plate} /> : unit.registration ? <RegLabel value={unit.registration} /> : null}
+                </div>
+                <div className="text-sm text-[#555B66]">
+                  {disciplineName(unit.discipline)}
+                  {unit.station ? ` · ${unit.station}` : ''}
+                </div>
+                {unit.status === 'gearchiveerd' && <div className="text-xs text-[#555B66]">Gearchiveerd</div>}
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Detail({
+  unit,
+  rdw,
+  rdwState,
+  onBack,
+}: {
+  unit: Unit;
+  rdw: RDWVehicle | null;
+  rdwState: 'idle' | 'loading' | 'empty' | 'error';
+  onBack: () => void;
+}) {
+  const rows: [string, string][] = [
+    ['Roepnummer', unit.callNumber],
+    ['Categorie', categoryLabel(unit.category)],
+    ['Discipline', disciplineName(unit.discipline)],
+    ['Veiligheidsregio', unit.region ? `${unit.region} ${unit.regionName ?? ''}`.trim() : '—'],
+    ['Post / standplaats', unit.station || '—'],
+    ['Kenteken / registratie', unit.plate || unit.registration || '—'],
+    ['Status', unit.status === 'actief' ? 'Actief' : 'Gearchiveerd'],
+    ['Datum toegevoegd', formatAdded(unit.addedDate)],
+  ];
+  if (unit.brand || unit.type) rows.push(['Merk / type', [unit.brand, unit.type].filter(Boolean).join(' ')]);
+  if (unit.build) rows.push(['Opbouw', unit.build]);
+  if (unit.note) rows.push(['Bijzonderheid', unit.note]);
+
+  return (
+    <section>
+      <button type="button" onClick={onBack} className="mb-4 text-sm text-[#555B66] hover:text-[#111317] hover:underline">
+        Terug
+      </button>
+      <div className="grid border border-[#E3E5E8] bg-white lg:grid-cols-5">
+        <div className="lg:col-span-3">
+          <Photo src={imageForUnit(unit.id)} label={unit.callNumber} large />
+        </div>
+        <div className="border-t border-[#E3E5E8] p-5 lg:col-span-2 lg:border-l lg:border-t-0">
+          <div className="mb-4 flex flex-wrap items-center gap-2">
+            <h2 className="num text-2xl font-semibold">{unit.callNumber}</h2>
+            {unit.plate ? <Kenteken plate={unit.plate} /> : unit.registration ? <RegLabel value={unit.registration} /> : null}
+          </div>
+          <dl className="text-sm">
+            {rows.map(([label, value]) => (
+              <div key={label} className="grid grid-cols-[9.5rem_1fr] gap-3 border-t border-[#E3E5E8] py-2">
+                <dt className="text-[#555B66]">{label}</dt>
+                <dd className={label === 'Roepnummer' || label === 'Kenteken / registratie' ? 'num' : ''}>{value}</dd>
+              </div>
+            ))}
+          </dl>
           {unit.plate && (
             <div className="mt-6">
-              <button
-                onClick={loadRDW}
-                disabled={loading}
-                className="rounded-lg bg-signal-yellow px-4 py-2 text-sm font-medium text-slate-950 hover:bg-yellow-400 disabled:opacity-50"
-              >
-                {loading ? 'Laden...' : 'Live RDW ophalen'}
-              </button>
-              {rdw && (
-                <div className="mt-4 rounded-xl border border-white/10 bg-slate-800 p-4">
-                  <div className="grid gap-2 text-sm md:grid-cols-2">
-                    <Info label="Merk" value={rdw.merk || '—'} />
-                    <Info label="Handelsbenaming" value={rdw.handelsbenaming || '—'} />
-                    <Info label="Eerste toelating" value={formatDate(rdw.datum_eerste_toelating)} />
-                    <Info label="APK" value={formatDate(rdw.vervaldatum_apk)} />
-                  </div>
-                </div>
-              )}
+              <RdwBlock data={rdw} state={rdwState} />
             </div>
           )}
         </div>
       </div>
+    </section>
+  );
+}
+
+function RdwBlock({
+  data,
+  state,
+}: {
+  data: RDWVehicle | null;
+  state: 'idle' | 'loading' | 'empty' | 'error';
+}) {
+  return (
+    <div className="border border-[#E3E5E8] bg-white p-4">
+      <h3 className="text-sm font-semibold">RDW</h3>
+      {state === 'loading' && <p className="mt-2 text-sm text-[#555B66]">Gegevens ophalen bij RDW…</p>}
+      {state === 'empty' && <p className="mt-2 text-sm text-[#555B66]">Dit kenteken staat niet in het RDW-register.</p>}
+      {state === 'error' && <p className="mt-2 text-sm text-[#555B66]">RDW is nu niet bereikbaar.</p>}
+      {data && state !== 'loading' && (
+        <dl className="mt-2 text-sm">
+          <RdwRow label="Merk" value={data.merk} />
+          <RdwRow label="Handelsbenaming" value={data.handelsbenaming} />
+          <RdwRow label="Inrichting" value={data.inrichting || data.voertuigsoort} />
+          <RdwRow label="Bouwjaar" value={yearFromRdw(data.datum_eerste_toelating)} />
+          <RdwRow label="APK vervaldatum" value={formatRdwDate(data.vervaldatum_apk)} />
+          <RdwRow label="Brandstof" value={data.brandstof_omschrijving} />
+          <RdwRow label="Massa rijklaar" value={data.massa_rijklaar ? `${data.massa_rijklaar} kg` : undefined} />
+        </dl>
+      )}
     </div>
   );
 }
 
-function SubmitModal({ onClose }: { onClose: () => void }) {
-  const [submitted, setSubmitted] = useState(false);
+function RdwRow({ label, value }: { label: string; value?: string }) {
+  return (
+    <div className="grid grid-cols-[9.5rem_1fr] gap-3 border-t border-[#E3E5E8] py-2">
+      <dt className="text-[#555B66]">{label}</dt>
+      <dd>{value || '—'}</dd>
+    </div>
+  );
+}
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmitted(true);
-    setTimeout(onClose, 2000);
+function Beheer({
+  units,
+  onAdd,
+  onStatus,
+  exists,
+}: {
+  units: Unit[];
+  onAdd: (unit: Unit) => void;
+  onStatus: (id: string, status: UnitStatus) => void;
+  exists: (id: string) => boolean;
+}) {
+  const [callNumber, setCallNumber] = useState('');
+  const [category, setCategory] = useState<Category>('voertuig');
+  const [discipline, setDiscipline] = useState<DisciplineId>('ambulances');
+  const [region, setRegion] = useState('');
+  const [station, setStation] = useState('');
+  const [plate, setPlate] = useState('');
+  const [registration, setRegistration] = useState('');
+  const [brand, setBrand] = useState('');
+  const [typeName, setTypeName] = useState('');
+  const [year, setYear] = useState('');
+  const [message, setMessage] = useState('');
+  const [rdwState, setRdwState] = useState<'idle' | 'loading' | 'empty' | 'error'>('idle');
+
+  const pullRdw = async () => {
+    if (!looksLikePlate(plate) && fold(plate).length < 5) {
+      setMessage('Vul eerst een kenteken in.');
+      return;
+    }
+    setRdwState('loading');
+    setMessage('');
+    try {
+      const data = await fetchRDWData(plate);
+      if (!data) {
+        setRdwState('empty');
+        setMessage('Dit kenteken staat niet in het RDW-register.');
+        return;
+      }
+      setBrand(data.merk ?? '');
+      setTypeName(data.handelsbenaming ?? '');
+      setYear(yearFromRdw(data.datum_eerste_toelating));
+      setRdwState('idle');
+      setMessage('Merk, type en bouwjaar ingevuld vanuit RDW.');
+    } catch {
+      setRdwState('error');
+      setMessage('RDW is nu niet bereikbaar.');
+    }
   };
 
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const call = callNumber.trim();
+    if (!call) {
+      setMessage('Roepnummer of registratie is verplicht.');
+      return;
+    }
+    const id = fold(call).toUpperCase();
+    if (exists(id) || exists(call)) {
+      setMessage('Dit nummer staat al in het archief.');
+      return;
+    }
+    const today = new Date();
+    const added = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    onAdd({
+      id,
+      callNumber: call,
+      category,
+      discipline,
+      region: region || undefined,
+      regionName: regionName(region),
+      station: station.trim() || undefined,
+      plate: plate.trim() || undefined,
+      registration: registration.trim() || undefined,
+      brand: brand.trim() || undefined,
+      type: typeName.trim() || undefined,
+      year: year.trim() || undefined,
+      status: 'actief',
+      addedDate: added,
+    });
+    setCallNumber('');
+    setStation('');
+    setPlate('');
+    setRegistration('');
+    setBrand('');
+    setTypeName('');
+    setYear('');
+    setMessage('Toegevoegd aan het archief.');
+  };
+
+  const sorted = [...units].sort((a, b) => a.callNumber.localeCompare(b.callNumber, 'nl'));
+
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
-      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900 p-6" onClick={e => e.stopPropagation()}>
-        <div className="mb-4 flex items-center justify-between">
-          <h3 className="text-lg font-semibold">Spot of wijziging insturen</h3>
-          <button onClick={onClose}><X /></button>
+    <section className="grid gap-10 lg:grid-cols-[22rem_1fr]">
+      <form onSubmit={submit} className="border border-[#E3E5E8] bg-white p-4">
+        <h2 className="text-lg font-semibold">Toevoegen</h2>
+        <div className="mt-4 space-y-3">
+          <Field label="Roepnummer of registratie">
+            <input value={callNumber} onChange={(e) => setCallNumber(e.target.value)} className={fieldClass} required />
+          </Field>
+          <Field label="Categorie">
+            <select value={category} onChange={(e) => setCategory(e.target.value as Category)} className={fieldClass}>
+              <option value="voertuig">Voertuig</option>
+              <option value="vaartuig">Vaartuig</option>
+              <option value="luchtvaartuig">Luchtvaartuig</option>
+            </select>
+          </Field>
+          <Field label="Discipline">
+            <select value={discipline} onChange={(e) => setDiscipline(e.target.value as DisciplineId)} className={fieldClass}>
+              {DISCIPLINES.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Veiligheidsregio">
+            <select value={region} onChange={(e) => setRegion(e.target.value)} className={fieldClass}>
+              <option value="">Geen</option>
+              {REGIONS.map((item) => (
+                <option key={item.code} value={item.code}>
+                  {item.code} {item.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Post / standplaats">
+            <input value={station} onChange={(e) => setStation(e.target.value)} className={fieldClass} />
+          </Field>
+          <Field label="Kenteken">
+            <input value={plate} onChange={(e) => setPlate(e.target.value)} className={`${fieldClass} num`} />
+          </Field>
+          <button type="button" onClick={pullRdw} className="text-sm underline underline-offset-4">
+            {rdwState === 'loading' ? 'Ophalen…' : 'Haal gegevens op bij RDW'}
+          </button>
+          <Field label="Registratie">
+            <input value={registration} onChange={(e) => setRegistration(e.target.value)} className={`${fieldClass} num`} />
+          </Field>
+          <Field label="Merk">
+            <input value={brand} onChange={(e) => setBrand(e.target.value)} className={fieldClass} />
+          </Field>
+          <Field label="Type">
+            <input value={typeName} onChange={(e) => setTypeName(e.target.value)} className={fieldClass} />
+          </Field>
+          <Field label="Bouwjaar">
+            <input value={year} onChange={(e) => setYear(e.target.value)} className={`${fieldClass} num`} />
+          </Field>
+          <button type="submit" className="bg-[#111317] px-4 py-2 text-sm text-white">
+            Opslaan
+          </button>
+          {message && <p className="text-sm text-[#555B66]">{message}</p>}
         </div>
-        {submitted ? (
-          <div className="py-8 text-center">
-            <CheckCircle className="mx-auto h-12 w-12 text-green-500" />
-            <p className="mt-4">Bedankt! Je inzending is ontvangen.</p>
-          </div>
-        ) : (
-          <form onSubmit={handleSubmit} className="space-y-3">
-            <input required placeholder="Roepnummer / Registratie" className="w-full rounded-lg border border-white/10 bg-slate-800 px-3 py-2 text-sm" />
-            <input placeholder="Kenteken (indien van toepassing)" className="w-full rounded-lg border border-white/10 bg-slate-800 px-3 py-2 text-sm" />
-            <select className="w-full rounded-lg border border-white/10 bg-slate-800 px-3 py-2 text-sm">
-              {Object.values(DISCIPLINES).map(d => <option key={d.name}>{d.name}</option>)}
-            </select>
-            <select className="w-full rounded-lg border border-white/10 bg-slate-800 px-3 py-2 text-sm">
-              {REGIONS.map(r => <option key={r.code}>{r.code} {r.name}</option>)}
-            </select>
-            <textarea placeholder="Extra informatie" rows={3} className="w-full rounded-lg border border-white/10 bg-slate-800 px-3 py-2 text-sm" />
-            <button type="submit" className="w-full rounded-lg bg-signal-yellow py-2.5 font-medium text-slate-950 hover:bg-yellow-400">
-              Insturen
-            </button>
-          </form>
-        )}
+      </form>
+
+      <div>
+        <h2 className="text-lg font-semibold">Archief</h2>
+        <ul className="mt-4 border border-[#E3E5E8] bg-white">
+          {sorted.map((unit) => (
+            <li key={unit.id} className="flex items-center justify-between gap-3 border-b border-[#E3E5E8] px-4 py-2.5 text-sm last:border-b-0">
+              <span className="min-w-0">
+                <span className="num font-medium">{unit.callNumber}</span>
+                <span className="text-[#555B66]"> · {disciplineName(unit.discipline)}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => onStatus(unit.id, unit.status === 'actief' ? 'gearchiveerd' : 'actief')}
+                className="shrink-0 text-[#111317] underline underline-offset-4"
+              >
+                {unit.status === 'actief' ? 'Archiveren' : 'Actief maken'}
+              </button>
+            </li>
+          ))}
+        </ul>
       </div>
-    </div>
+    </section>
   );
 }
 
-export default App;
+const fieldClass = 'w-full border border-[#E3E5E8] bg-white px-3 py-2 text-sm outline-none focus:border-[#111317]';
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="block text-sm">
+      <span className="mb-1 block text-[#555B66]">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function Photo({ src, label, large }: { src?: string; label: string; large?: boolean }) {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) {
+    return (
+      <div className={`flex aspect-[16/10] items-center justify-center bg-[#ECEEF0] ${large ? 'min-h-64' : ''}`}>
+        <span className="num text-sm">{label}</span>
+      </div>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt={label}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="aspect-[16/10] w-full object-cover"
+    />
+  );
+}
+
+function Kenteken({ plate }: { plate: string }) {
+  return (
+    <span className="inline-flex h-6 overflow-hidden border border-black/20 bg-[#F4C419] text-[11px] font-semibold text-black">
+      <span className="num flex w-5 items-center justify-center bg-[#1D4ED8] text-[8px] font-bold text-white">NL</span>
+      <span className="num px-1.5 leading-6">{plate}</span>
+    </span>
+  );
+}
+
+function RegLabel({ value }: { value: string }) {
+  return <span className="num border border-[#E3E5E8] px-1.5 py-0.5 text-xs">{value}</span>;
+}
+
+function formatAdded(iso: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!match) return iso;
+  return `${match[3]}-${match[2]}-${match[1]}`;
+}
