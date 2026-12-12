@@ -29,8 +29,15 @@ export interface Unit {
   build?: string;
   year?: string;
   status: UnitStatus;
-  addedDate: string;
+  addedDate?: string;
   note?: string;
+  role?: string;
+  title?: string;
+  built?: string;
+  builder?: string;
+  period?: string;
+  image?: string;
+  imageFull?: string;
 }
 
 export const DISCIPLINES: { id: DisciplineId; name: string }[] = [

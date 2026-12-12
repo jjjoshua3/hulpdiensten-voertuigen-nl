@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { DISCIPLINE_IMAGES, imageForUnit } from './data/images';
+import { DISCIPLINE_IMAGES } from './data/images';
 import {
   DISCIPLINES,
   REGIONS,
-  SEED_UNITS,
   disciplineName,
   regionName,
   type Category,
@@ -63,6 +62,8 @@ function categoryLabel(category: Category): string {
 export default function App() {
   const [href, setHref] = useState(() => window.location.search);
   const [store, setStore] = useState<Store>(() => loadStore());
+  const [archive, setArchive] = useState<Unit[] | null>(null);
+  const [archiveError, setArchiveError] = useState(false);
   const params = useMemo(() => new URLSearchParams(href), [href]);
   const qParam = params.get('q') ?? '';
   const [draft, setDraft] = useState(qParam);
@@ -81,6 +82,24 @@ export default function App() {
     localStorage.setItem(STORE_KEY, JSON.stringify(store));
   }, [store]);
 
+  useEffect(() => {
+    let cancel = false;
+    fetch('/data/archive.json')
+      .then((res) => {
+        if (!res.ok) throw new Error('archief');
+        return res.json() as Promise<Unit[]>;
+      })
+      .then((data) => {
+        if (!cancel) setArchive(data);
+      })
+      .catch(() => {
+        if (!cancel) setArchiveError(true);
+      });
+    return () => {
+      cancel = true;
+    };
+  }, []);
+
   const go = useCallback((next: Record<string, string | null>, mode: 'push' | 'replace' = 'push') => {
     const p = new URLSearchParams(window.location.search);
     for (const [key, value] of Object.entries(next)) {
@@ -96,29 +115,34 @@ export default function App() {
 
   const units = useMemo(() => {
     const map = new Map<string, Unit>();
-    for (const unit of SEED_UNITS) map.set(unit.id, unit);
+    for (const unit of archive ?? []) map.set(unit.id, unit);
     for (const unit of store.extra) map.set(unit.id, unit);
     return [...map.values()].map((unit) => ({
       ...unit,
       status: store.status[unit.id] ?? unit.status,
     }));
-  }, [store]);
+  }, [archive, store]);
 
   const cat = params.get('cat');
   const discipline = params.get('discipline');
   const regio = params.get('regio');
+  const post = params.get('post');
   const view = params.get('view');
   const showArchived = params.get('archief') === '1';
   const unitParam = params.get('unit');
 
-  const selected = unitParam
-    ? units.find(
-        (unit) =>
-          unit.id === unitParam ||
-          fold(unit.callNumber) === fold(unitParam) ||
-          fold(unit.registration ?? '') === fold(unitParam),
-      )
-    : undefined;
+  const selected = useMemo(() => {
+    if (!unitParam) return undefined;
+    const needle = fold(unitParam);
+    const matches = units.filter(
+      (unit) =>
+        unit.id === unitParam ||
+        fold(unit.callNumber) === needle ||
+        fold(unit.plate ?? '') === needle ||
+        fold(unit.registration ?? '') === needle,
+    );
+    return matches.find((unit) => unit.status === 'actief') ?? matches[0];
+  }, [unitParam, units]);
 
   const mode: 'home' | 'archive' | 'detail' | 'beheer' | 'regios' = selected
     ? 'detail'
@@ -179,10 +203,17 @@ export default function App() {
         if (unit.discipline !== discipline) return false;
       }
       if (regio && unit.region !== regio) return false;
+      if (post) {
+        const station = fold(unit.station ?? '');
+        const wanted = fold(post);
+        if (!station.includes(wanted)) return false;
+      }
       if (!needle) return true;
       const hay = fold(
         [
           unit.callNumber,
+          unit.title,
+          unit.role,
           unit.plate,
           unit.registration,
           unit.station,
@@ -191,6 +222,9 @@ export default function App() {
           unit.brand,
           unit.type,
           unit.build,
+          unit.built,
+          unit.builder,
+          unit.period,
           unit.note,
           unit.year,
           disciplineName(unit.discipline),
@@ -200,7 +234,7 @@ export default function App() {
       );
       return hay.includes(needle);
     });
-  }, [units, draft, cat, discipline, regio, showArchived]);
+  }, [units, draft, cat, discipline, regio, post, showArchived]);
 
   const home = () =>
     go({
@@ -208,6 +242,7 @@ export default function App() {
       cat: null,
       discipline: null,
       regio: null,
+      post: null,
       unit: null,
       view: null,
       archief: null,
@@ -215,7 +250,11 @@ export default function App() {
 
   const onSearch = (value: string) => {
     setDraft(value);
-    go({ q: value || null, unit: null, view: null }, 'replace');
+    if (!value.trim()) {
+      go({ q: null, unit: null, view: null }, 'replace');
+      return;
+    }
+    go({ q: value, unit: null, view: null, discipline: null, regio: null, post: null }, 'replace');
   };
 
   const activeCount = (id: DisciplineId) =>
@@ -230,6 +269,12 @@ export default function App() {
 
   const linkClass = (active: boolean) =>
     `text-[13px] sm:text-sm ${active ? 'text-[#111317]' : 'text-[#555B66] hover:text-[#111317]'}`;
+
+  const regional = discipline === 'ambulances' || discipline === 'brandweer' || discipline === 'veiligheidsregio';
+  const showRegions = regional && !regio && !draft.trim() && !post;
+  const showStations = discipline === 'brandweer' && Boolean(regio) && !post && !draft.trim();
+  const showPicker = !draft.trim() && !discipline && !regio && !post;
+  const showListing = !showRegions && !showStations && !showPicker;
 
   return (
     <div className="min-h-screen">
@@ -298,16 +343,52 @@ export default function App() {
             onDiscipline={(id) => go({ discipline: id, unit: null, view: null, q: null, cat: null })}
             onUnit={(id) => go({ unit: id })}
             onRegion={(code) => go({ regio: code, unit: null, view: null, discipline: null })}
-            onBrandweer={() => go({ discipline: 'brandweer', regio: '06', unit: null, view: null, q: null, cat: null })}
+            onBrandweer={() => go({ discipline: 'brandweer', regio: '06', unit: null, view: null, q: null, cat: null, post: null })}
+            onStation={(name) =>
+              go({ discipline: 'brandweer', regio: '06', post: name, unit: null, view: null, q: null, cat: null })
+            }
           />
         )}
 
-        {mode === 'archive' && (
+        {mode === 'archive' && archive === null && !archiveError && (
+          <p className="text-sm text-[#555B66]">Archief laden…</p>
+        )}
+        {archiveError && <p className="text-sm text-[#555B66]">Het fotoarchief kon niet geladen worden.</p>}
+
+        {mode === 'archive' && archive && showRegions && (
+          <RegionIndex
+            discipline={discipline as DisciplineId}
+            units={units}
+            archived={showArchived}
+            onOpen={(code) => go({ regio: code, post: null, unit: null })}
+          />
+        )}
+
+        {mode === 'archive' && archive && showStations && (
+          <StationIndex
+            regionCode={regio ?? ''}
+            units={filtered}
+            onOpen={(station) => go({ post: station, unit: null })}
+          />
+        )}
+
+        {mode === 'archive' && archive && showPicker && (
+          <DisciplinePicker
+            units={units}
+            category={cat}
+            archived={showArchived}
+            onOpen={(id) => go({ discipline: id, unit: null, post: null, regio: null })}
+          />
+        )}
+
+        {mode === 'archive' && archive && showListing && (
           <Archive
             units={filtered}
+            total={units.length}
             query={draft.trim()}
             discipline={discipline}
             regio={regio}
+            post={post}
             showArchived={showArchived}
             plate={looksLikePlate(draft)}
             rdw={rdw}
@@ -425,6 +506,7 @@ function Home({
   onUnit,
   onRegion,
   onBrandweer,
+  onStation,
 }: {
   activeCount: (id: DisciplineId) => number;
   regionCount: (id: DisciplineId) => number;
@@ -432,6 +514,7 @@ function Home({
   onUnit: (id: string) => void;
   onRegion: (code: string) => void;
   onBrandweer: () => void;
+  onStation: (name: string) => void;
 }) {
   return (
     <div className="space-y-12">
@@ -464,11 +547,11 @@ function Home({
             <button type="button" onClick={onBrandweer} className="num hover:underline">
               06
             </button>{' '}
-            <button type="button" onClick={() => onUnit('06-8331')} className="hover:underline">
+            <button type="button" onClick={() => onStation('Dinxperlo')} className="hover:underline">
               Dinxperlo
             </button>{' '}
             en{' '}
-            <button type="button" onClick={() => onUnit('06-8431')} className="hover:underline">
+            <button type="button" onClick={() => onStation('Gendringen')} className="hover:underline">
               Gendringen
             </button>
           </UpdateRow>
@@ -521,9 +604,11 @@ function CallLink({ id, onOpen }: { id: string; onOpen: (id: string) => void }) 
 
 function Archive({
   units,
+  total,
   query,
   discipline,
   regio,
+  post,
   showArchived,
   plate,
   rdw,
@@ -533,9 +618,11 @@ function Archive({
   onOpen,
 }: {
   units: Unit[];
+  total: number;
   query: string;
   discipline: string | null;
   regio: string | null;
+  post: string | null;
   showArchived: boolean;
   plate: boolean;
   rdw: RDWVehicle | null;
@@ -544,20 +631,37 @@ function Archive({
   onClear: () => void;
   onOpen: (id: string) => void;
 }) {
-  const title = discipline
-    ? disciplineName(discipline as DisciplineId)
-    : regio
-      ? `Regio ${regio} ${regionName(regio) ?? ''}`
-      : query
-        ? `Zoeken op “${query}”`
-        : showArchived
-          ? 'Gearchiveerd'
-          : 'Archief';
+  const [limit, setLimit] = useState(40);
+  useEffect(() => {
+    setLimit(40);
+  }, [query, discipline, regio, post, showArchived]);
+
+  const title = query
+    ? `Zoeken op “${query}”`
+    : post
+      ? post
+      : discipline && regio
+        ? `${disciplineName(discipline as DisciplineId)} · ${regio} ${regionName(regio) ?? ''}`
+        : discipline
+          ? disciplineName(discipline as DisciplineId)
+          : regio
+            ? `Regio ${regio} ${regionName(regio) ?? ''}`
+            : showArchived
+              ? 'Gearchiveerd'
+              : 'Archief';
+
+  const shown = units.slice(0, limit);
 
   return (
     <section>
       <div className="mb-4 flex flex-wrap items-baseline justify-between gap-3">
-        <h2 className="text-lg font-semibold">{title}</h2>
+        <div>
+          <h2 className="text-lg font-semibold">{title}</h2>
+          <p className="mt-1 text-sm text-[#555B66]">
+            {units.length} {units.length === 1 ? 'eenheid' : 'eenheden'}
+            {query ? ` van ${total}` : ''}
+          </p>
+        </div>
         <div className="flex gap-4 text-sm text-[#555B66]">
           <button type="button" onClick={onToggleArchived} className="hover:text-[#111317] hover:underline">
             {showArchived ? 'Toon actief' : 'Toon gearchiveerd'}
@@ -580,30 +684,207 @@ function Archive({
       {units.length === 0 && !plate ? (
         <p className="text-sm text-[#555B66]">Geen eenheden voor deze selectie.</p>
       ) : (
-        <ul className="border border-[#E3E5E8] bg-white">
-          {units.map((unit) => (
-            <li key={unit.id} className="border-b border-[#E3E5E8] last:border-b-0">
-              <button type="button" onClick={() => onOpen(unit.id)} className="flex w-full items-stretch text-left">
-                <div className="w-36 shrink-0 sm:w-48">
-                  <Photo src={imageForUnit(unit.id)} label={unit.callNumber} />
-                </div>
-                <div className="flex min-w-0 flex-1 flex-col justify-center gap-1.5 px-4 py-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="num text-[15px]">{unit.callNumber}</span>
-                    {unit.plate ? <Kenteken plate={unit.plate} /> : unit.registration ? <RegLabel value={unit.registration} /> : null}
-                    {unit.status === 'gearchiveerd' && <span className="text-xs text-[#555B66]">Gearchiveerd</span>}
-                  </div>
-                  <div className="truncate text-sm text-[#555B66]">
-                    {disciplineName(unit.discipline)}
-                    {unit.region ? ` · ${unit.region} ${unit.regionName ?? ''}` : ''}
-                    {unit.station ? ` · ${unit.station}` : ''}
-                  </div>
-                </div>
+        <div className="border border-[#E3E5E8] bg-white">
+          {shown.map((unit) => (
+            <VehicleRow key={unit.id} unit={unit} onOpen={onOpen} />
+          ))}
+        </div>
+      )}
+      {units.length > shown.length && (
+        <button
+          type="button"
+          onClick={() => setLimit((value) => value + 40)}
+          className="mt-4 border border-[#E3E5E8] bg-white px-4 py-2 text-sm"
+        >
+          Toon meer ({units.length - shown.length} resterend)
+        </button>
+      )}
+    </section>
+  );
+}
+
+function VehicleRow({ unit, onOpen }: { unit: Unit; onOpen: (id: string) => void }) {
+  const heading = unit.title || [unit.role, unit.callNumber].filter(Boolean).join(' ');
+  const dienst = unit.regionName || (unit.region ? regionName(unit.region) : undefined);
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(unit.id)}
+      className="grid w-full border-b border-[#E3E5E8] text-left last:border-b-0 md:grid-cols-2"
+    >
+      <div className="order-2 px-4 py-4 text-sm leading-6 md:order-1 md:px-5 md:py-5">
+        <div className="text-[15px] font-semibold">{heading}</div>
+        {unit.period && <p className="text-[#555B66]">{unit.period}</p>}
+        {dienst && (
+          <p>
+            <span className="text-[#555B66]">Dienst: </span>
+            {unit.region ? `${unit.region} ` : ''}
+            {dienst}
+          </p>
+        )}
+        {unit.station && (
+          <p>
+            <span className="text-[#555B66]">Standplaats: </span>
+            {unit.station}
+          </p>
+        )}
+        {(unit.plate || unit.registration) && (
+          <p className="flex flex-wrap items-center gap-2">
+            <span className="text-[#555B66]">Kenteken: </span>
+            {unit.plate ? <Kenteken plate={unit.plate} /> : <span className="num">{unit.registration}</span>}
+          </p>
+        )}
+        {(unit.built || unit.year) && (
+          <p>
+            <span className="text-[#555B66]">Bouwjaar: </span>
+            <span className="num">{unit.built || unit.year}</span>
+          </p>
+        )}
+        {unit.builder && (
+          <p>
+            <span className="text-[#555B66]">Opbouwer: </span>
+            {unit.builder}
+          </p>
+        )}
+        {unit.note && <p className="mt-1 text-[#555B66]">{unit.note}</p>}
+        {unit.status === 'gearchiveerd' && <p className="text-xs text-[#555B66]">Gearchiveerd</p>}
+      </div>
+      <div className="order-1 bg-[#ECEEF0] md:order-2">
+        <Photo src={unit.image} fallback={unit.imageFull} label={unit.callNumber} natural />
+      </div>
+    </button>
+  );
+}
+
+function RegionIndex({
+  discipline,
+  units,
+  archived,
+  onOpen,
+}: {
+  discipline: DisciplineId;
+  units: Unit[];
+  archived: boolean;
+  onOpen: (code: string) => void;
+}) {
+  const counts = new Map<string, number>();
+  for (const unit of units) {
+    if (unit.discipline !== discipline || !unit.region) continue;
+    if (archived ? unit.status !== 'gearchiveerd' : unit.status !== 'actief') continue;
+    counts.set(unit.region, (counts.get(unit.region) ?? 0) + 1);
+  }
+  return (
+    <section>
+      <h2 className="text-lg font-semibold">{disciplineName(discipline)}</h2>
+      <p className="mt-2 max-w-2xl text-sm text-[#555B66]">
+        Klik op een veiligheidsregio om de voertuigen en foto's te zien, zoals op hulpdienstenvoertuigennl.nl.
+      </p>
+      <ul className="mt-4 border border-[#E3E5E8] bg-white">
+        {REGIONS.map((region) => {
+          const count = counts.get(region.code) ?? 0;
+          if (!count) return null;
+          return (
+            <li key={region.code} className="border-b border-[#E3E5E8] last:border-b-0">
+              <button
+                type="button"
+                onClick={() => onOpen(region.code)}
+                className="flex w-full items-baseline justify-between gap-4 px-4 py-2.5 text-left text-sm hover:bg-[#F6F6F4]"
+              >
+                <span>
+                  <span className="num mr-3 text-[#555B66]">{region.code}</span>
+                  {region.name}
+                </span>
+                <span className="num text-[#555B66]">{count}</span>
               </button>
             </li>
-          ))}
-        </ul>
-      )}
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function StationIndex({
+  regionCode,
+  units,
+  onOpen,
+}: {
+  regionCode: string;
+  units: Unit[];
+  onOpen: (station: string) => void;
+}) {
+  const counts = new Map<string, number>();
+  for (const unit of units) {
+    const name = unit.station || 'Overig';
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const stations = [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0], 'nl'));
+  return (
+    <section>
+      <h2 className="text-lg font-semibold">
+        Brandweer {regionCode} {regionName(regionCode) ?? ''}
+      </h2>
+      <p className="mt-2 text-sm text-[#555B66]">Kies een kazerne.</p>
+      <ul className="mt-4 border border-[#E3E5E8] bg-white">
+        {stations.map(([name, count]) => (
+          <li key={name} className="border-b border-[#E3E5E8] last:border-b-0">
+            <button
+              type="button"
+              onClick={() => onOpen(name)}
+              className="flex w-full items-baseline justify-between gap-4 px-4 py-2.5 text-left text-sm hover:bg-[#F6F6F4]"
+            >
+              <span>{name}</span>
+              <span className="num text-[#555B66]">{count}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function DisciplinePicker({
+  units,
+  category,
+  archived,
+  onOpen,
+}: {
+  units: Unit[];
+  category: string | null;
+  archived: boolean;
+  onOpen: (id: DisciplineId) => void;
+}) {
+  return (
+    <section>
+      <h2 className="text-lg font-semibold">{archived ? 'Gearchiveerd' : 'Archief'}</h2>
+      <p className="mt-2 text-sm text-[#555B66]">
+        {units.length} eenheden. Kies een discipline, of zoek op roepnummer of kenteken.
+      </p>
+      <ul className="mt-4 border border-[#E3E5E8] bg-white">
+        {DISCIPLINES.map((item) => {
+          const count = units.filter((unit) => {
+            if (unit.discipline !== item.id) return false;
+            if (category === 'voertuig' || category === 'vaartuig' || category === 'luchtvaartuig') {
+              if (unit.category !== category) return false;
+            }
+            if (archived ? unit.status !== 'gearchiveerd' : unit.status !== 'actief') return false;
+            return true;
+          }).length;
+          if (!count) return null;
+          return (
+            <li key={item.id} className="border-b border-[#E3E5E8] last:border-b-0">
+              <button
+                type="button"
+                onClick={() => onOpen(item.id)}
+                className="flex w-full items-baseline justify-between gap-4 px-4 py-2.5 text-left text-sm hover:bg-[#F6F6F4]"
+              >
+                <span>{item.name}</span>
+                <span className="num text-[#555B66]">{count}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
 }
@@ -623,35 +904,35 @@ function Detail({
     ['Roepnummer', unit.callNumber],
     ['Categorie', categoryLabel(unit.category)],
     ['Discipline', disciplineName(unit.discipline)],
-    ['Veiligheidsregio', unit.region ? `${unit.region} ${unit.regionName ?? ''}`.trim() : '—'],
-    ['Post / standplaats', unit.station || '—'],
-    ['Kenteken / registratie', unit.plate || unit.registration || '—'],
+    ['Veiligheidsregio', unit.region ? `${unit.region} ${unit.regionName ?? regionName(unit.region) ?? ''}`.trim() : '—'],
+    ['Standplaats', unit.station || '—'],
+    ['Kenteken', unit.plate || unit.registration || '—'],
     ['Status', unit.status === 'actief' ? 'Actief' : 'Gearchiveerd'],
-    ['Datum toegevoegd', formatAdded(unit.addedDate)],
   ];
+  if (unit.built || unit.year) rows.splice(6, 0, ['Bouwjaar', unit.built || unit.year || '']);
+  if (unit.builder) rows.push(['Opbouwer', unit.builder]);
+  if (unit.period) rows.push(['Periode', unit.period]);
+  if (unit.addedDate) rows.push(['Datum toegevoegd', formatAdded(unit.addedDate)]);
   if (unit.brand || unit.type) rows.push(['Merk / type', [unit.brand, unit.type].filter(Boolean).join(' ')]);
   if (unit.build) rows.push(['Opbouw', unit.build]);
-  if (unit.note) rows.push(['Bijzonderheid', unit.note]);
+  if (unit.note) rows.push(['Informatie', unit.note]);
 
   return (
     <section>
       <button type="button" onClick={onBack} className="mb-4 text-sm text-[#555B66] hover:text-[#111317] hover:underline">
         Terug
       </button>
-      <div className="grid border border-[#E3E5E8] bg-white lg:grid-cols-[3fr_2fr]">
-        <div className="lg:col-span-1">
-          <Photo src={imageForUnit(unit.id)} label={unit.callNumber} large />
-        </div>
-        <div className="border-t border-[#E3E5E8] p-5 lg:border-l lg:border-t-0 lg:p-6">
+      <div className="grid border border-[#E3E5E8] bg-white lg:grid-cols-2">
+        <div className="order-2 p-5 lg:order-1 lg:p-6">
           <div className="mb-4 flex flex-wrap items-center gap-2">
-            <h2 className="num text-2xl font-semibold">{unit.callNumber}</h2>
+            <h2 className="text-xl font-semibold">{unit.title || unit.callNumber}</h2>
             {unit.plate ? <Kenteken plate={unit.plate} /> : unit.registration ? <RegLabel value={unit.registration} /> : null}
           </div>
           <dl className="text-sm">
             {rows.map(([label, value]) => (
               <div key={label} className="grid grid-cols-[9.5rem_1fr] gap-3 border-t border-[#E3E5E8] py-2">
                 <dt className="text-[#555B66]">{label}</dt>
-                <dd className={label === 'Roepnummer' || label === 'Kenteken / registratie' ? 'num' : ''}>{value}</dd>
+                <dd className={label === 'Roepnummer' || label === 'Kenteken' || label === 'Bouwjaar' ? 'num' : ''}>{value}</dd>
               </div>
             ))}
           </dl>
@@ -660,6 +941,9 @@ function Detail({
               <RdwBlock data={rdw} state={rdwState} />
             </div>
           )}
+        </div>
+        <div className="order-1 bg-[#ECEEF0] lg:order-2">
+          <Photo src={unit.image} fallback={unit.imageFull} label={unit.callNumber} natural />
         </div>
       </div>
     </section>
@@ -792,7 +1076,17 @@ function Beheer({
     setMessage('Toegevoegd aan het archief.');
   };
 
-  const sorted = [...units].sort((a, b) => a.callNumber.localeCompare(b.callNumber, 'nl'));
+  const [lookup, setLookup] = useState('');
+  const needle = fold(lookup);
+  const sorted = [...units]
+    .filter((unit) => {
+      if (!needle) return false;
+      return fold(
+        [unit.callNumber, unit.plate, unit.station, unit.title, unit.regionName, unit.registration].filter(Boolean).join(' '),
+      ).includes(needle);
+    })
+    .sort((a, b) => a.callNumber.localeCompare(b.callNumber, 'nl'))
+    .slice(0, 40);
 
   return (
     <section className="grid gap-10 lg:grid-cols-[22rem_1fr]">
@@ -858,6 +1152,13 @@ function Beheer({
 
       <div>
         <h2 className="text-lg font-semibold">Archief</h2>
+        <input
+          value={lookup}
+          onChange={(e) => setLookup(e.target.value)}
+          placeholder="Zoek een roepnummer om te archiveren"
+          className={`${fieldClass} mt-4`}
+        />
+        {!needle && <p className="mt-3 text-sm text-[#555B66]">Zoek eerst een eenheid. Het archief is te groot om in één lijst te zetten.</p>}
         <ul className="mt-4 border border-[#E3E5E8] bg-white">
           {sorted.map((unit) => (
             <li key={unit.id} className="flex items-center justify-between gap-3 border-b border-[#E3E5E8] px-4 py-2.5 text-sm last:border-b-0">
@@ -900,23 +1201,37 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function Photo({ src, label, large }: { src?: string; label: string; large?: boolean }) {
-  const [failed, setFailed] = useState(false);
-  if (!src || failed) {
+function Photo({
+  src,
+  fallback,
+  label,
+  natural,
+}: {
+  src?: string;
+  fallback?: string;
+  label: string;
+  natural?: boolean;
+}) {
+  const [step, setStep] = useState(0);
+  useEffect(() => {
+    setStep(0);
+  }, [src, fallback]);
+  const url = step === 0 ? src : step === 1 ? fallback : undefined;
+  if (!url) {
     return (
-      <div className={`flex aspect-[16/10] items-center justify-center bg-[#ECEEF0] ${large ? 'min-h-64' : ''}`}>
+      <div className={`flex items-center justify-center bg-[#ECEEF0] ${natural ? 'aspect-video min-h-32' : 'aspect-[16/10]'}`}>
         <span className="num text-sm">{label}</span>
       </div>
     );
   }
   return (
     <img
-      src={src}
+      src={url}
       alt={label}
       loading="lazy"
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-      className="aspect-[16/10] w-full object-cover"
+      onError={() => setStep((value) => value + 1)}
+      className={natural ? 'h-auto w-full bg-[#ECEEF0] object-contain' : 'aspect-[16/10] w-full object-cover'}
     />
   );
 }
@@ -934,7 +1249,8 @@ function RegLabel({ value }: { value: string }) {
   return <span className="num border border-[#E3E5E8] px-1.5 py-0.5 text-xs">{value}</span>;
 }
 
-function formatAdded(iso: string): string {
+function formatAdded(iso?: string): string {
+  if (!iso) return '—';
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
   if (!match) return iso;
   return `${match[3]}-${match[2]}-${match[1]}`;
