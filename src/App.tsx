@@ -213,55 +213,58 @@ export default function App() {
       archief: null,
     });
 
+  const onSearch = (value: string) => {
+    setDraft(value);
+    go({ q: value || null, unit: null, view: null }, 'replace');
+  };
+
   const activeCount = (id: DisciplineId) =>
     units.filter((unit) => unit.discipline === id && unit.status === 'actief').length;
 
+  const regionCount = (id: DisciplineId) =>
+    new Set(
+      units
+        .filter((unit) => unit.discipline === id && unit.status === 'actief' && unit.region)
+        .map((unit) => unit.region),
+    ).size;
+
+  const linkClass = (active: boolean) =>
+    `text-[13px] sm:text-sm ${active ? 'text-[#111317]' : 'text-[#555B66] hover:text-[#111317]'}`;
+
   return (
     <div className="min-h-screen">
-      <header className="sticky top-0 z-30 border-b border-[#E3E5E8] bg-white">
+      <header className="sticky top-0 z-30 bg-white">
         <div className="flex h-1" aria-hidden="true">
           <div className="flex-1 bg-[#D92D20]" />
           <div className="flex-1 bg-[#FACC15]" />
           <div className="flex-1 bg-[#1D4ED8]" />
         </div>
-        <div className="mx-auto flex min-h-16 max-w-6xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2">
-          <button type="button" onClick={home} className="shrink text-left text-sm font-semibold tracking-tight sm:text-[15px]">
-            Hulpdiensten Voertuigen NL
-          </button>
-          <form className="hidden min-w-0 flex-1 md:block" onSubmit={(event) => event.preventDefault()}>
-            <SearchField
-              value={draft}
-              onChange={(value) => {
-                setDraft(value);
-                go({ q: value || null, unit: null, view: null }, 'replace');
-              }}
-            />
-          </form>
-          <nav className="ml-auto flex shrink-0 items-center gap-4 text-sm">
-            <button type="button" onClick={home} className="text-[#111317]">
-              Disciplines
+        <div className="border-b border-[#E3E5E8]">
+          <div className="mx-auto hidden h-16 max-w-[1400px] items-center gap-8 px-6 md:flex">
+            <button type="button" onClick={home} className="shrink-0 text-left text-[15px] font-medium tracking-tight">
+              Hulpdiensten Voertuigen NL
             </button>
-            <button type="button" onClick={() => go({ view: 'regios', unit: null })} className="text-[#111317]">
-              25 Regio's
-            </button>
-            <button type="button" onClick={() => go({ view: 'beheer', unit: null })} className="text-[#111317]">
-              Beheer
-            </button>
-          </nav>
-        </div>
-        <div className="mx-auto max-w-6xl px-4 pb-3 md:hidden">
-          <SearchField
-            value={draft}
-            onChange={(value) => {
-              setDraft(value);
-              go({ q: value || null, unit: null, view: null }, 'replace');
-            }}
-          />
+            <form className="min-w-0 flex-1" onSubmit={(event) => event.preventDefault()}>
+              <SearchField value={draft} onChange={onSearch} />
+            </form>
+            <NavLinks mode={mode} linkClass={linkClass} onHome={home} onRegios={() => go({ view: 'regios', unit: null })} onBeheer={() => go({ view: 'beheer', unit: null })} />
+          </div>
+          <div className="mx-auto max-w-[1400px] px-4 md:hidden">
+            <div className="flex h-12 items-center">
+              <button type="button" onClick={home} className="text-left text-[15px] font-medium tracking-tight">
+                Hulpdiensten Voertuigen NL
+              </button>
+            </div>
+            <NavLinks mode={mode} linkClass={linkClass} onHome={home} onRegios={() => go({ view: 'regios', unit: null })} onBeheer={() => go({ view: 'beheer', unit: null })} />
+            <div className="pb-3 pt-2">
+              <SearchField value={draft} onChange={onSearch} />
+            </div>
+          </div>
         </div>
       </header>
 
       <div className="border-b border-[#E3E5E8]">
-        <div className="mx-auto flex max-w-6xl flex-wrap gap-2 px-4 py-3">
+        <div className="mx-auto flex max-w-[1400px] gap-6 px-4 py-3 sm:px-6">
           {(
             [
               ['alles', 'Alles'],
@@ -270,15 +273,15 @@ export default function App() {
               ['luchtvaartuig', 'Luchtvaartuigen'],
             ] as const
           ).map(([id, label]) => {
-            const active = (cat ?? 'alles') === id;
+            const active = (cat ?? 'alles') === id && mode !== 'beheer' && mode !== 'regios';
             return (
               <button
                 key={id}
                 type="button"
                 onClick={() => go({ cat: id, unit: null, view: null }, 'push')}
-                className={`border px-3 py-1.5 text-sm ${
-                  active ? 'border-[#111317] text-[#111317]' : 'border-[#E3E5E8] text-[#555B66]'
-                } bg-white`}
+                className={`border-b pb-0.5 text-sm ${
+                  active ? 'border-[#111317] text-[#111317]' : 'border-transparent text-[#555B66]'
+                }`}
               >
                 {label}
               </button>
@@ -287,13 +290,15 @@ export default function App() {
         </div>
       </div>
 
-      <main className="mx-auto max-w-6xl px-4 py-8">
+      <main className="mx-auto max-w-[1400px] px-4 py-8 sm:px-6 sm:py-10">
         {mode === 'home' && (
           <Home
             activeCount={activeCount}
+            regionCount={regionCount}
             onDiscipline={(id) => go({ discipline: id, unit: null, view: null, q: null, cat: null })}
             onUnit={(id) => go({ unit: id })}
             onRegion={(code) => go({ regio: code, unit: null, view: null, discipline: null })}
+            onBrandweer={() => go({ discipline: 'brandweer', regio: '06', unit: null, view: null, q: null, cat: null })}
           />
         )}
 
@@ -368,11 +373,35 @@ export default function App() {
           />
         )}
       </main>
-
-      <footer className="border-t border-[#E3E5E8] py-6 text-center text-xs text-[#555B66]">
-        Foto's afkomstig van hulpdienstenvoertuigennl.nl
-      </footer>
     </div>
+  );
+}
+
+function NavLinks({
+  mode,
+  linkClass,
+  onHome,
+  onRegios,
+  onBeheer,
+}: {
+  mode: string;
+  linkClass: (active: boolean) => string;
+  onHome: () => void;
+  onRegios: () => void;
+  onBeheer: () => void;
+}) {
+  return (
+    <nav className="flex items-center gap-4 pb-1 text-sm md:pb-0 md:gap-5">
+      <button type="button" onClick={onHome} className={linkClass(mode === 'home')}>
+        Disciplines
+      </button>
+      <button type="button" onClick={onRegios} className={linkClass(mode === 'regios')}>
+        25 Regio's
+      </button>
+      <button type="button" onClick={onBeheer} className={linkClass(mode === 'beheer')}>
+        Beheer
+      </button>
+    </nav>
   );
 }
 
@@ -391,55 +420,82 @@ function SearchField({ value, onChange }: { value: string; onChange: (value: str
 
 function Home({
   activeCount,
+  regionCount,
   onDiscipline,
   onUnit,
   onRegion,
+  onBrandweer,
 }: {
   activeCount: (id: DisciplineId) => number;
+  regionCount: (id: DisciplineId) => number;
   onDiscipline: (id: DisciplineId) => void;
   onUnit: (id: string) => void;
   onRegion: (code: string) => void;
+  onBrandweer: () => void;
 }) {
   return (
-    <div className="space-y-10">
+    <div className="space-y-12">
       <section>
         <h2 className="mb-3 text-sm text-[#555B66]">Laatst toegevoegd</h2>
         <ul className="border border-[#E3E5E8] bg-white">
           <UpdateRow date="04-12-2026">
-            Ambulance <CallLink id="04-174" onOpen={onUnit} /> en <CallLink id="04-201" onOpen={onUnit} /> (Regio 04 IJsselland)
+            Ambulance <CallLink id="04-174" onOpen={onUnit} /> en <CallLink id="04-201" onOpen={onUnit} /> (
+            <button type="button" onClick={() => onRegion('04')} className="hover:underline">
+              Regio 04 IJsselland
+            </button>
+            )
           </UpdateRow>
           <UpdateRow date="27-11-2026">
             Ambulance <CallLink id="10-340" onOpen={onUnit} />, <CallLink id="10-595" onOpen={onUnit} /> en{' '}
-            <CallLink id="10-815" onOpen={onUnit} /> (Regio 10 Noord-Holland Noord)
+            <CallLink id="10-815" onOpen={onUnit} /> (
+            <button type="button" onClick={() => onRegion('10')} className="hover:underline">
+              Regio 10 Noord-Holland Noord
+            </button>
+            )
           </UpdateRow>
           <UpdateRow date="23-11-2026">
             <button type="button" onClick={() => onRegion('02')} className="text-left hover:underline">
-              Ambulance Regio 02 Fryslân <span className="num">02-107</span> t/m <span className="num">02-225</span>, 21 eenheden
-            </button>
+              Ambulance Regio 02 Fryslân
+            </button>{' '}
+            <CallLink id="02-107" onOpen={onUnit} /> t/m <CallLink id="02-225" onOpen={onUnit} />, 21 eenheden
           </UpdateRow>
           <UpdateRow date="26-10-2026">
-            Brandweer <CallLink id="06-8331" onOpen={onUnit} /> Dinxperlo en <CallLink id="06-8431" onOpen={onUnit} /> Gendringen
+            Brandweer{' '}
+            <button type="button" onClick={onBrandweer} className="num hover:underline">
+              06
+            </button>{' '}
+            <button type="button" onClick={() => onUnit('06-8331')} className="hover:underline">
+              Dinxperlo
+            </button>{' '}
+            en{' '}
+            <button type="button" onClick={() => onUnit('06-8431')} className="hover:underline">
+              Gendringen
+            </button>
           </UpdateRow>
         </ul>
       </section>
 
       <section id="disciplines">
-        <h2 className="mb-4 text-sm text-[#555B66]">Disciplines</h2>
         <div className="grid grid-cols-2 gap-6 md:grid-cols-3 xl:grid-cols-5">
-          {DISCIPLINES.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onDiscipline(item.id)}
-              className="border border-[#E3E5E8] bg-white text-left"
-            >
-              <Photo src={DISCIPLINE_IMAGES[item.id]} label={item.name} />
-              <div className="px-3 py-3">
-                <div className="text-[15px] font-semibold leading-snug">{item.name}</div>
-                <div className="mt-1 text-sm text-[#555B66]">{activeCount(item.id)} eenheden</div>
-              </div>
-            </button>
-          ))}
+          {DISCIPLINES.map((item) => {
+            const count = activeCount(item.id);
+            const regions = regionCount(item.id);
+            const meta = regions > 1 ? `${count} eenheden, ${regions} regio's` : `${count} eenheden`;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onDiscipline(item.id)}
+                className="border border-[#E3E5E8] bg-white text-left"
+              >
+                <Photo src={DISCIPLINE_IMAGES[item.id]} label={item.name} />
+                <div className="px-3 py-3">
+                  <div className="text-[15px] leading-snug">{item.name}</div>
+                  <div className="mt-1 text-[13px] text-[#555B66]">{meta}</div>
+                </div>
+              </button>
+            );
+          })}
         </div>
       </section>
     </div>
@@ -448,8 +504,8 @@ function Home({
 
 function UpdateRow({ date, children }: { date: string; children: ReactNode }) {
   return (
-    <li className="flex gap-4 border-b border-[#E3E5E8] px-4 py-2.5 text-sm last:border-b-0">
-      <span className="num w-28 shrink-0 text-[#555B66]">{date}</span>
+    <li className="flex flex-col gap-1 border-b border-[#E3E5E8] px-4 py-3 text-sm last:border-b-0 sm:flex-row sm:gap-4 sm:py-2.5">
+      <span className="num shrink-0 text-[#555B66] sm:w-28">{date}</span>
       <span className="min-w-0">{children}</span>
     </li>
   );
@@ -524,29 +580,29 @@ function Archive({
       {units.length === 0 && !plate ? (
         <p className="text-sm text-[#555B66]">Geen eenheden voor deze selectie.</p>
       ) : (
-        <div className="grid grid-cols-2 gap-6 md:grid-cols-3 xl:grid-cols-4">
+        <ul className="border border-[#E3E5E8] bg-white">
           {units.map((unit) => (
-            <button
-              key={unit.id}
-              type="button"
-              onClick={() => onOpen(unit.id)}
-              className="border border-[#E3E5E8] bg-white text-left"
-            >
-              <Photo src={imageForUnit(unit.id)} label={unit.callNumber} />
-              <div className="space-y-1.5 px-3 py-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="num text-sm font-semibold">{unit.callNumber}</span>
-                  {unit.plate ? <Kenteken plate={unit.plate} /> : unit.registration ? <RegLabel value={unit.registration} /> : null}
+            <li key={unit.id} className="border-b border-[#E3E5E8] last:border-b-0">
+              <button type="button" onClick={() => onOpen(unit.id)} className="flex w-full items-stretch text-left">
+                <div className="w-36 shrink-0 sm:w-48">
+                  <Photo src={imageForUnit(unit.id)} label={unit.callNumber} />
                 </div>
-                <div className="text-sm text-[#555B66]">
-                  {disciplineName(unit.discipline)}
-                  {unit.station ? ` · ${unit.station}` : ''}
+                <div className="flex min-w-0 flex-1 flex-col justify-center gap-1.5 px-4 py-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="num text-[15px]">{unit.callNumber}</span>
+                    {unit.plate ? <Kenteken plate={unit.plate} /> : unit.registration ? <RegLabel value={unit.registration} /> : null}
+                    {unit.status === 'gearchiveerd' && <span className="text-xs text-[#555B66]">Gearchiveerd</span>}
+                  </div>
+                  <div className="truncate text-sm text-[#555B66]">
+                    {disciplineName(unit.discipline)}
+                    {unit.region ? ` · ${unit.region} ${unit.regionName ?? ''}` : ''}
+                    {unit.station ? ` · ${unit.station}` : ''}
+                  </div>
                 </div>
-                {unit.status === 'gearchiveerd' && <div className="text-xs text-[#555B66]">Gearchiveerd</div>}
-              </div>
-            </button>
+              </button>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
     </section>
   );
@@ -582,11 +638,11 @@ function Detail({
       <button type="button" onClick={onBack} className="mb-4 text-sm text-[#555B66] hover:text-[#111317] hover:underline">
         Terug
       </button>
-      <div className="grid border border-[#E3E5E8] bg-white lg:grid-cols-5">
-        <div className="lg:col-span-3">
+      <div className="grid border border-[#E3E5E8] bg-white lg:grid-cols-[3fr_2fr]">
+        <div className="lg:col-span-1">
           <Photo src={imageForUnit(unit.id)} label={unit.callNumber} large />
         </div>
-        <div className="border-t border-[#E3E5E8] p-5 lg:col-span-2 lg:border-l lg:border-t-0">
+        <div className="border-t border-[#E3E5E8] p-5 lg:border-l lg:border-t-0 lg:p-6">
           <div className="mb-4 flex flex-wrap items-center gap-2">
             <h2 className="num text-2xl font-semibold">{unit.callNumber}</h2>
             {unit.plate ? <Kenteken plate={unit.plate} /> : unit.registration ? <RegLabel value={unit.registration} /> : null}
@@ -809,13 +865,22 @@ function Beheer({
                 <span className="num font-medium">{unit.callNumber}</span>
                 <span className="text-[#555B66]"> · {disciplineName(unit.discipline)}</span>
               </span>
-              <button
-                type="button"
-                onClick={() => onStatus(unit.id, unit.status === 'actief' ? 'gearchiveerd' : 'actief')}
-                className="shrink-0 text-[#111317] underline underline-offset-4"
-              >
-                {unit.status === 'actief' ? 'Archiveren' : 'Actief maken'}
-              </button>
+              <span className="inline-flex shrink-0 border border-[#E3E5E8] text-xs">
+                <button
+                  type="button"
+                  onClick={() => onStatus(unit.id, 'actief')}
+                  className={`px-2 py-1 ${unit.status === 'actief' ? 'bg-[#111317] text-white' : 'text-[#555B66]'}`}
+                >
+                  Actief
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onStatus(unit.id, 'gearchiveerd')}
+                  className={`px-2 py-1 ${unit.status === 'gearchiveerd' ? 'bg-[#111317] text-white' : 'text-[#555B66]'}`}
+                >
+                  Gearchiveerd
+                </button>
+              </span>
             </li>
           ))}
         </ul>
